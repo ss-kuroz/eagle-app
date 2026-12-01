@@ -115,11 +115,21 @@ vào menu đó (menu folder chỉ có Rename/Export/Password…; Plugin API cũn
 này). Gần nhất là: click chọn folder → bấm **Share folder** trong thanh plugin, hoặc
 gán phím tắt tại Eagle → Preferences → Shortcuts → Plugin.
 
-**Admin token**: plugin tự tìm `EAGLE_VIEW_SHARE_TOKEN` (và `EAGLE_VIEW_SHARE_URL`)
-trong `.env` ở thư mục cha của plugin, tức root `.env` của workspace workspace,
-nên không phải nhập. Máy khác (không có workspace) thì dán token vào View Share →
-**Kết nối Cloudflare**; token được lưu ở `%APPDATA%\eagle-view-share\settings.json`,
-file này dùng chung cho cả hai plugin cùng với "Mặc định khi share".
+**Cấu hình (không nằm trong repo)**: repo không chứa token, địa chỉ server, ID Cloudflare
+hay tên máy nào. Mọi giá trị đó nằm trong một file `.env` ở thư mục cha của plugin; plugin,
+CLI và script deploy tự tìm file này:
+
+| Biến | Dùng cho |
+|---|---|
+| `EAGLE_VIEW_SHARE_TOKEN` | token chung: plugin ↔ kho, Worker ↔ kho (≥ 24 ký tự, ngẫu nhiên) |
+| `EAGLE_VIEW_SHARE_URL` | Worker công khai, vd `https://eagle-view-share.<subdomain>.workers.dev` |
+| `EAGLE_VIEW_SHARE_STORE_URL` | kho trên server qua mạng riêng, vd `http://<server-tailscale-ip>:8791` |
+| `EAGLE_VIEW_SHARE_SSH_HOST` | alias ssh (root) để `view-share-store/scripts/deploy.mjs` cài kho |
+| `EAGLE_VIEW_SHARE_VPC_SERVICE_ID` | id Workers VPC service tới kho; `npm run setup` sinh `wrangler.deploy.jsonc` (gitignored) |
+
+Máy không có `.env` thì nhập token và hai địa chỉ trong View Share → **Kết nối**; chúng được
+lưu ở `%APPDATA%\eagle-view-share\settings.json`, dùng chung cho cả hai plugin cùng với
+"Mặc định khi share".
 
 **Live sync** (`js/live-sync.js`): chỉ chạy khi Eagle đang mở và View Share đã được
 import/bật, và chỉ áp dụng cho share có Live bật thuộc library đang mở. Mỗi 15 s, plugin

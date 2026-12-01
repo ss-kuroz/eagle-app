@@ -11,7 +11,8 @@
     "html_handling": "none",
     "run_worker_first": ["/", "/api/*", "/s/*", "/f/*"]
   },
-  // Kho file trên server (view-share-store) qua Cloudflare Tunnel.
-  "vpc_services": [{ "binding": "STORE", "service_id": "<vpc-service-id>" }],
+  // Binding STORE (Workers VPC service tới kho) KHÔNG nằm ở đây: `npm run setup` sinh
+  // wrangler.deploy.jsonc (gitignored) với service_id lấy từ EAGLE_VIEW_SHARE_VPC_SERVICE_ID.
+  // Dev local dùng STORE_URL trong .dev.vars.
   "observability": { "enabled": true }
 }

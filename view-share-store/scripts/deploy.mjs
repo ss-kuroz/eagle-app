@@ -4,6 +4,8 @@
  *
  *   node scripts/deploy.mjs [--host <ssh-host>] [--force-restart]
  *
+ * --host mặc định EAGLE_VIEW_SHARE_SSH_HOST trong .env (alias ssh, đăng nhập root).
+ *
  * 1. Đọc EAGLE_VIEW_SHARE_TOKEN từ root .env (không in ra).
  * 2. Gom server.mjs + lib/ + README.md (app/) và unit + install-server.sh vào .temp/bundle.
  * 3. scp lên /root/.eagle-view-share-store-deploy rồi chạy install-server.sh bằng root; token
@@ -17,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const { values: a } = parseArgs({ options: { host: { type: "string", default: "<ssh-host>" }, "force-restart": { type: "boolean", default: false } } });
+const { values: a } = parseArgs({ options: { host: { type: "string" }, "force-restart": { type: "boolean", default: false } } });
 const envFile = join(root, "..", "..", "..", ".env");
 const REMOTE = "/root/.eagle-view-share-store-deploy";
 
@@ -26,10 +28,18 @@ const die = (msg) => {
   process.exit(1);
 };
 
-const line = readFileSync(envFile, "utf8").split(/\r?\n/).find((l) => /^\s*EAGLE_VIEW_SHARE_TOKEN\s*=/.test(l));
-const token = line ? line.split("=").slice(1).join("=").trim().replace(/^["']|["']$/g, "") : "";
+const envMap = Object.fromEntries(
+  readFileSync(envFile, "utf8")
+    .split(/\r?\n/)
+    .map((l) => /^\s*([A-Z0-9_]+)\s*=\s*(.*)$/.exec(l))
+    .filter(Boolean)
+    .map((m) => [m[1], m[2].trim().replace(/^["']|["']$/g, "")]),
+);
+const token = envMap.EAGLE_VIEW_SHARE_TOKEN || "";
 if (token.length < 24) die(`EAGLE_VIEW_SHARE_TOKEN thiếu/ngắn trong ${envFile}`);
 if (!/^[A-Za-z0-9._~+/=-]+$/.test(token)) die("token có ký tự không hỗ trợ");
+a.host ||= envMap.EAGLE_VIEW_SHARE_SSH_HOST;
+if (!a.host) die("thiếu --host hoặc EAGLE_VIEW_SHARE_SSH_HOST trong .env");
 
 const bundle = join(root, ".temp", "bundle");
 rmSync(bundle, { recursive: true, force: true });

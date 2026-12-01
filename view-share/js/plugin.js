@@ -96,7 +96,7 @@ const setConn = (state, msg = "") => {
 
 const showTokenSource = () => {
   $("#token-src").textContent = !cfg.token
-    ? "Chưa có token. Dán EAGLE_VIEW_SHARE_TOKEN (trong file .env ở root workspace workspace) vào ô dưới."
+    ? "Chưa có token. Dán EAGLE_VIEW_SHARE_TOKEN (trong file .env của bạn) vào ô dưới, cùng địa chỉ kho và Worker."
     : cfg.tokenSource === "settings"
       ? `Token đã lưu trong ${cfg.file}`
       : `Token tự lấy từ ${cfg.tokenSource}`;

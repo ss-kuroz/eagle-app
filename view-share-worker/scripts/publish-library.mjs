@@ -3,13 +3,12 @@
  * publish-library.mjs — publish một folder của Eagle library thẳng từ đĩa (không cần
  * mở Eagle), dùng chung js/publish.js với plugin. Hữu ích để test và để chạy từ CLI.
  *
- *   node scripts/publish-library.mjs --library E:\My.library --folder <id|tên>
- *     [--base https://…workers.dev] [--token …] [--share <id>] [--no-originals]
- *     [--no-subfolders] [--no-previews] [--live] [--password …] [--title …] [--list]
+ *   node scripts/publish-library.mjs --library D:\My.library --folder <id|tên>
+ *     [--base https://…workers.dev] [--store http://<server>:8791] [--token …] [--share <id>]
+ *     [--no-originals] [--no-subfolders] [--no-previews] [--live] [--password …] [--title …] [--list]
  *
- * --token mặc định lấy EAGLE_VIEW_SHARE_TOKEN; --base (Worker công khai) lấy
- * EAGLE_VIEW_SHARE_URL; --store (kho trên server qua Tailscale) lấy EAGLE_VIEW_SHARE_STORE_URL
- * hoặc http://<server-tailscale-ip>:8791.
+ * Mặc định lấy từ biến môi trường hoặc .env ở thư mục cha: --token EAGLE_VIEW_SHARE_TOKEN,
+ * --base EAGLE_VIEW_SHARE_URL (Worker công khai), --store EAGLE_VIEW_SHARE_STORE_URL (kho).
  * In JSON kết quả ra stdout; lỗi ra stderr, exit 1.
  */
 import { readFileSync, readdirSync, existsSync } from "node:fs";
@@ -22,14 +21,16 @@ const require = createRequire(import.meta.url);
 const here = dirname(fileURLToPath(import.meta.url));
 const pub = require(join(here, "..", "..", "view-share", "js", "publish.js"));
 const { locateFfmpeg } = require(join(here, "..", "..", "view-share", "js", "ffmpeg-locate.js"));
+const { findEnv } = require(join(here, "..", "..", "view-share", "js", "settings.js"));
+const dotenv = findEnv(here) || {};
 
 const { values: a } = parseArgs({
   options: {
     library: { type: "string" },
     folder: { type: "string" },
-    base: { type: "string", default: process.env.EAGLE_VIEW_SHARE_URL || "https://eagle-view-share.<subdomain>.workers.dev" },
-    store: { type: "string", default: process.env.EAGLE_VIEW_SHARE_STORE_URL || "http://<server-tailscale-ip>:8791" },
-    token: { type: "string", default: process.env.EAGLE_VIEW_SHARE_TOKEN },
+    base: { type: "string" },
+    store: { type: "string" },
+    token: { type: "string" },
     share: { type: "string" },
     password: { type: "string" },
     title: { type: "string" },
@@ -108,7 +109,10 @@ if (a.list) {
 if (!a.folder) die("thiếu --folder (dùng --list để xem id)");
 const top = folders.get(a.folder) || [...folders.values()].find((f) => f.name === a.folder);
 if (!top) die(`không thấy folder ${a.folder}`);
-if (!a.token) die("thiếu --token (hoặc EAGLE_VIEW_SHARE_TOKEN)");
+a.token ||= process.env.EAGLE_VIEW_SHARE_TOKEN || dotenv.token;
+a.base ||= process.env.EAGLE_VIEW_SHARE_URL || dotenv.baseUrl;
+a.store ||= process.env.EAGLE_VIEW_SHARE_STORE_URL || dotenv.storeUrl;
+if (!a.token || !a.base || !a.store) die("thiếu --token/--base/--store (hoặc EAGLE_VIEW_SHARE_TOKEN/_URL/_STORE_URL trong .env)");
 
 const used = new Set();
 const build = (f) => {

@@ -6,14 +6,14 @@
  * Contract:
  *   loadSettings(pluginPath) → { baseUrl, storeUrl, token, tokenSource, defaults, file }
  *     baseUrl  = Worker công khai (link /s/<id> cho người xem)
- *     storeUrl = kho file trên server qua Tailscale (plugin upload thẳng vào đây)
+ *     storeUrl = kho file trên server riêng, qua mạng riêng (plugin upload thẳng vào đây)
  *   saveSettings(patch) → settings đã ghi (merge nông; defaults merge riêng)
  *
  * File: %APPDATA%\eagle-view-share\settings.json (macOS ~/Library/Application Support,
  * Linux ~/.config). Mỗi plugin Eagle có localStorage riêng nên phải chia sẻ qua file.
  * Token chưa có trong file thì tìm EAGLE_VIEW_SHARE_TOKEN / EAGLE_VIEW_SHARE_URL trong
- * `.env` ở các thư mục cha của plugin (workspace workspace có sẵn ở root);
- * EAGLE_VIEW_SHARE_STORE_URL (tuỳ chọn) đổi địa chỉ kho.
+ * `.env` ở các thư mục cha của plugin, cùng EAGLE_VIEW_SHARE_STORE_URL (địa chỉ kho).
+ * Repo KHÔNG chứa địa chỉ/ID hạ tầng nào: mọi giá trị đó chỉ nằm trong .env hoặc settings.json.
  */
 "use strict";
 
@@ -21,9 +21,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 
-const DEFAULT_BASE = "https://eagle-view-share.<subdomain>.workers.dev";
-// <ssh-host> qua Tailscale (cùng LAN thì Tailscale đi thẳng ~300 Mbit/s).
-const DEFAULT_STORE = "http://<server-tailscale-ip>:8791";
+// Không có mặc định: địa chỉ Worker và kho lấy từ .env hoặc nhập trong plugin.
+const DEFAULT_BASE = "";
+const DEFAULT_STORE = "";
 const DEFAULTS = {
   subfolders: true,
   originals: true,

@@ -170,7 +170,10 @@ test("client HTTP không phụ thuộc URL toàn cục (Eagle/Electron dùng URL
     assert.equal(r.path, "/api/admin/ping");
     assert.equal(r.auth, "Bearer tok");
     assert.equal(api.shareUrl("abc"), "https://x.example/s/abc");
-    await assert.rejects(pub.createApi({ baseUrl: "http://127.0.0.1:9", token: "t" }).ping(), /ECONNREFUSED.*Tailscale/);
+    await assert.rejects(pub.createApi({ baseUrl: "http://127.0.0.1:9", publicUrl: "https://x.example", token: "t" }).ping(), /ECONNREFUSED.*Tailscale/);
+    // Thiếu địa chỉ Worker công khai → báo lỗi rõ, không lấy nhầm địa chỉ kho làm link share
+    assert.throws(() => pub.createApi({ baseUrl: "http://127.0.0.1:9", token: "t" }), /EAGLE_VIEW_SHARE_URL/);
+    assert.throws(() => pub.createApi({ publicUrl: "https://x.example", token: "t" }), /EAGLE_VIEW_SHARE_STORE_URL/);
   } finally {
     globalThis.URL = RealURL;
     server.close();

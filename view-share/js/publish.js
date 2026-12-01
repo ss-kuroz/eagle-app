@@ -300,8 +300,9 @@ const httpCall = (method, url, { headers = {}, body, signal, onBytes } = {}) =>
  */
 const createApi = ({ baseUrl, publicUrl, token }) => {
   const base = String(baseUrl || "").replace(/\/+$/, "");
-  const pub = String(publicUrl || baseUrl || "").replace(/\/+$/, "");
-  if (!/^https?:\/\//.test(base)) throw new Error("URL kho (server) phải bắt đầu bằng http(s)://");
+  const pub = String(publicUrl || "").replace(/\/+$/, "");
+  if (!/^https?:\/\//.test(base)) throw new Error("Thiếu/sai địa chỉ kho (EAGLE_VIEW_SHARE_STORE_URL, dạng http://<server>:8791)");
+  if (!/^https?:\/\//.test(pub)) throw new Error("Thiếu/sai địa chỉ Worker công khai (EAGLE_VIEW_SHARE_URL)");
   if (!token) throw new Error("Thiếu admin token");
 
   const call = async (method, p, { body, type, signal, okStatuses = [], onBytes } = {}) => {
