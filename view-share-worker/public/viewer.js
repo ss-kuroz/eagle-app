@@ -1,0 +1,486 @@
+/**
+ * viewer.js — trang xem share Eagle (/s/<id>).
+ *
+ * Đọc /api/view/<id> (401 → form mật khẩu → POST /api/view/<id>/unlock), dựng cây
+ * folder, lưới ảnh justified và lightbox. Trạng thái nằm trên hash
+ * (#f=<folderId>&i=<itemId>) để nút Back của điện thoại đóng lightbox / lên folder.
+ */
+
+const IMG = new Set(["jpg", "jpeg", "jfif", "png", "gif", "webp", "avif", "bmp", "svg", "ico", "apng"]);
+const VID = new Set(["mp4", "webm", "mov", "m4v", "ogv"]);
+const AUD = new Set(["mp3", "wav", "ogg", "m4a", "aac", "flac", "opus"]);
+
+const $ = (s) => document.querySelector(s);
+const shareId = decodeURIComponent(location.pathname.split("/")[2] || "");
+
+let M = null; // manifest
+const folderById = new Map(); // id -> { node, parent }
+let view = []; // item ids đang hiển thị (thứ tự lưới)
+let lbIndex = -1;
+let lbPushed = false; // lightbox mở bằng pushState → đóng bằng history.back()
+const activeTags = new Set();
+
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+const fileUrl = (key, dl = false) => `/f/${encodeURIComponent(shareId)}/${key}${dl ? "?dl=1" : ""}`;
+
+const fmtSize = (n) => {
+  if (!n && n !== 0) return "";
+  const u = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) (n /= 1024), i++;
+  return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
+};
+
+const fmtDate = (ms) =>
+  ms ? new Date(ms).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", dateStyle: "medium", timeStyle: "short" }) : "";
+
+const kindOf = (it) => {
+  if (it.preview) return "video";
+  const e = (it.ext || "").toLowerCase();
+  if (IMG.has(e)) return "image";
+  if (VID.has(e)) return "video";
+  if (AUD.has(e)) return "audio";
+  if (e === "pdf") return "pdf";
+  return "other";
+};
+
+// ---------------------------------------------------------------- hash state
+
+const readHash = () => {
+  const p = new URLSearchParams(location.hash.slice(1));
+  return { f: p.get("f") || M.root.id, i: p.get("i") };
+};
+
+const writeHash = ({ f, i }, push = true) => {
+  const p = new URLSearchParams();
+  if (f && f !== M.root.id) p.set("f", f);
+  if (i) p.set("i", i);
+  const h = p.toString() ? `#${p}` : location.pathname + location.search;
+  if (push) history.pushState(null, "", h);
+  else history.replaceState(null, "", h);
+  render();
+};
+
+// ---------------------------------------------------------------- data
+
+const indexFolders = (node, parent = null) => {
+  folderById.set(node.id, { node, parent });
+  for (const c of node.children || []) indexFolders(c, node.id);
+};
+
+const deepItems = (node, out = []) => {
+  out.push(...(node.items || []));
+  for (const c of node.children || []) deepItems(c, out);
+  return out;
+};
+
+const countDeep = (node) => new Set(deepItems(node)).size;
+
+const coverOf = (node) => {
+  for (const id of deepItems(node)) {
+    const it = M.items[id];
+    if (it?.thumb) return fileUrl(it.thumb);
+  }
+  return null;
+};
+
+const SORTS = {
+  "imported-desc": (a, b) => (b.importedAt || 0) - (a.importedAt || 0),
+  "imported-asc": (a, b) => (a.importedAt || 0) - (b.importedAt || 0),
+  "name-asc": (a, b) => a.name.localeCompare(b.name, "vi", { numeric: true }),
+  "name-desc": (a, b) => b.name.localeCompare(a.name, "vi", { numeric: true }),
+  "size-desc": (a, b) => (b.size || 0) - (a.size || 0),
+  "star-desc": (a, b) => (b.star || 0) - (a.star || 0) || (b.importedAt || 0) - (a.importedAt || 0),
+};
+
+const norm = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase();
+
+const currentItems = (folderId) => {
+  const node = folderById.get(folderId)?.node || M.root;
+  const ids = [...new Set($("#deep").checked ? deepItems(node) : node.items || [])];
+  const q = norm($("#search").value.trim());
+  let list = ids.map((id) => ({ id, ...M.items[id] })).filter((it) => it.name != null);
+  if (q) list = list.filter((it) => norm([it.name, it.ext, ...(it.tags || []), it.annotation, it.url].join(" ")).includes(q));
+  if (activeTags.size) list = list.filter((it) => [...activeTags].every((t) => (it.tags || []).includes(t)));
+  list.sort(SORTS[$("#sort").value] || SORTS["imported-desc"]);
+  return list;
+};
+
+// ---------------------------------------------------------------- render
+
+const renderCrumbs = (folderId) => {
+  const chain = [];
+  for (let id = folderId; id; id = folderById.get(id)?.parent) chain.unshift(folderById.get(id).node);
+  $("#crumbs").innerHTML = chain
+    .map((n, i) => {
+      const href = `#${n.id === M.root.id ? "" : `f=${encodeURIComponent(n.id)}`}`;
+      const cls = i === chain.length - 1 ? "cur" : "";
+      return `${i ? '<span class="sep">/</span>' : ""}<a class="${cls}" href="${href}">${esc(n.name)}</a>`;
+    })
+    .join("");
+  $("#crumbs").hidden = chain.length < 2; // ở gốc thì breadcrumb trùng tiêu đề
+};
+
+const renderFolders = (folderId) => {
+  const node = folderById.get(folderId)?.node || M.root;
+  const searching = $("#search").value.trim() || activeTags.size;
+  $("#folders").innerHTML = searching
+    ? ""
+    : (node.children || [])
+        .map((c) => {
+          const cover = coverOf(c);
+          return `<a class="folder" href="#f=${encodeURIComponent(c.id)}">
+            <div class="cover" style="${cover ? `background-image:url('${cover}')` : ""}">${cover ? "" : "📁"}</div>
+            <div class="label"><b>${esc(c.name)}</b><span class="muted">${countDeep(c)}</span></div>
+          </a>`;
+        })
+        .join("");
+};
+
+const renderTags = (folderId) => {
+  const node = folderById.get(folderId)?.node || M.root;
+  const counts = new Map();
+  for (const id of new Set(deepItems(node))) for (const t of M.items[id]?.tags || []) counts.set(t, (counts.get(t) || 0) + 1);
+  const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 40);
+  for (const t of [...activeTags]) if (!counts.has(t)) activeTags.delete(t);
+  $("#tagbar").innerHTML = top
+    .map(([t, n]) => `<button class="tag ${activeTags.has(t) ? "on" : ""}" data-tag="${esc(t)}">${esc(t)} <span>${n}</span></button>`)
+    .join("");
+};
+
+const renderGrid = (list) => {
+  view = list.map((it) => it.id);
+  $("#grid").innerHTML = list
+    .map((it) => {
+      const r = it.w && it.h ? Math.min(Math.max(it.w / it.h, 0.3), 4) : 1;
+      const k = kindOf(it);
+      const src = it.thumb ? fileUrl(it.thumb) : k === "image" && it.file ? fileUrl(it.file) : null;
+      const badge = k === "video" || it.ext === "gif" ? `<span class="badge">${esc(it.ext)}</span>` : "";
+      return `<div class="cell" tabindex="0" data-id="${esc(it.id)}" style="--r:${r.toFixed(4)};--c:${esc(it.color || "#222")}">
+        ${src ? `<img loading="lazy" decoding="async" src="${src}" alt="${esc(it.name)}">` : `<div class="ph">${esc(it.ext)}</div>`}
+        ${k === "video" ? '<span class="play"></span>' : ""}${badge}
+        <div class="cap">${esc(it.name)}</div>
+      </div>`;
+    })
+    .join("");
+  $("#empty").hidden = list.length > 0 || $("#folders").children.length > 0;
+};
+
+const render = () => {
+  if (!M) return;
+  const { f, i } = readHash();
+  const folderId = folderById.has(f) ? f : M.root.id;
+  renderCrumbs(folderId);
+  renderTags(folderId);
+  renderFolders(folderId);
+  const list = currentItems(folderId);
+  const key = `${folderId}|${list.map((x) => x.id).join(",")}`;
+  if (renderGrid.lastKey !== key) {
+    renderGrid(list);
+    renderGrid.lastKey = key;
+  }
+  if (i && M.items[i]) openLightbox(i);
+  else closeLightbox(false);
+};
+
+// ---------------------------------------------------------------- lightbox
+
+const metaHtml = (it) => {
+  const rows = [
+    ["Tên", esc(`${it.name}.${it.ext}`)],
+    it.w && it.h ? ["Kích thước", `${it.w} × ${it.h}`] : null,
+    it.size ? ["Dung lượng", fmtSize(it.size)] : null,
+    it.star ? ["Đánh giá", "★".repeat(it.star)] : null,
+    it.importedAt ? ["Thêm lúc", fmtDate(it.importedAt)] : null,
+    it.url ? ["Nguồn", /^https?:\/\//i.test(it.url) ? `<a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">${esc(it.url)}</a>` : esc(it.url)] : null,
+  ].filter(Boolean);
+  const tags = (it.tags || []).length
+    ? `<dt>Tag</dt><dd><div class="tags">${it.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div></dd>`
+    : "";
+  return `<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}${tags}</dl>${
+    it.annotation ? `<div class="note">${esc(it.annotation)}</div>` : ""
+  }`;
+};
+
+const stageHtml = (it) => {
+  const k = kindOf(it);
+  const thumb = it.thumb ? fileUrl(it.thumb) : null;
+  const dims = it.w && it.h ? `data-w="${it.w}" data-h="${it.h}"` : "";
+  if (it.file && k === "image") {
+    // Thumbnail hiện ngay ở ĐÚNG kích thước cuối (kéo giãn nên mờ), file gốc tải xong thì
+    // thay tại chỗ → chỉ đổi từ mờ sang rõ, khung ảnh không nhảy.
+    const low = thumb && thumb !== fileUrl(it.file) ? "lowres" : "";
+    return `<img class="zoomable ${low}" ${dims} src="${thumb || fileUrl(it.file)}" data-full="${fileUrl(it.file)}" alt="${esc(it.name)}">`;
+  }
+  if (k === "video" && (it.preview || it.file)) {
+    // preview.mp4 (H.264) ưu tiên; file gốc chỉ dùng khi trình duyệt phát được.
+    return `<video controls playsinline autoplay loop preload="metadata" ${thumb ? `poster="${thumb}"` : ""} src="${fileUrl(it.preview || it.file)}"></video>`;
+  }
+  if (it.file && k === "audio") {
+    return `<div class="other">${thumb ? `<img src="${thumb}" alt="">` : ""}<audio controls autoplay src="${fileUrl(it.file)}"></audio></div>`;
+  }
+  const open = it.file
+    ? `<a href="${fileUrl(it.file, k !== "pdf")}" ${k === "pdf" ? 'target="_blank" rel="noopener"' : ""}>${k === "pdf" ? "Mở PDF" : `Tải ${esc(it.ext.toUpperCase())} (${fmtSize(it.size)})`}</a>`
+    : '<span>Share này chỉ có ảnh xem trước.</span>';
+  if (thumb && !it.file && k === "image") return `<img class="zoomable" ${dims} src="${thumb}" alt="${esc(it.name)}">`;
+  return `<div class="other">${thumb ? `<img src="${thumb}" alt="">` : `<b>${esc(it.ext.toUpperCase())}</b>`}${open}</div>`;
+};
+
+/**
+ * Đặt kích thước hiển thị của ảnh lightbox theo kích thước GỐC (data-w/h), co vừa khung,
+ * không phóng quá 100 %. Thumbnail và file gốc dùng chung khung này nên không bị nhảy.
+ * Khi zoom: hiện đúng 100 % kích thước gốc.
+ */
+const fitImage = (img) => {
+  const stage = $("#lb-stage");
+  const w = Number(img.dataset.w) || img.naturalWidth;
+  const h = Number(img.dataset.h) || img.naturalHeight;
+  if (!w || !h) return;
+  const scale = stage.classList.contains("zoomed") ? 1 : Math.min(1, stage.clientWidth / w, stage.clientHeight / h);
+  img.style.width = `${Math.round(w * scale)}px`;
+  img.style.height = `${Math.round(h * scale)}px`;
+};
+
+const refit = () => {
+  const img = $("#lb-stage img.zoomable");
+  if (img && !$("#lb").hidden) fitImage(img);
+};
+window.addEventListener("resize", refit);
+
+const openLightbox = (id) => {
+  const idx = view.indexOf(id);
+  lbIndex = idx;
+  const it = { id, ...M.items[id] };
+  const lb = $("#lb");
+  const stage = $("#lb-stage");
+  if (lb.hidden) {
+    lb.hidden = false;
+    document.body.style.overflow = "hidden";
+  }
+  if (stage.dataset.id !== id) {
+    stage.dataset.id = id;
+    stage.classList.remove("zoomed");
+    stage.innerHTML = stageHtml(it);
+    // Codec trình duyệt không hỗ trợ → hiện ảnh + nút tải thay cho khung video đen.
+    stage.querySelector("video")?.addEventListener("error", () => {
+      if (stage.dataset.id !== id) return;
+      stage.innerHTML = `<div class="other">${it.thumb ? `<img src="${fileUrl(it.thumb)}" alt="">` : ""}<span>Trình duyệt không phát được video này.</span>${
+        it.file ? `<a href="${fileUrl(it.file, true)}">Tải ${esc(it.ext.toUpperCase())} (${fmtSize(it.size)})</a>` : ""
+      }</div>`;
+    });
+    const zimg = stage.querySelector("img.zoomable");
+    if (zimg) {
+      fitImage(zimg);
+      // Chưa biết kích thước gốc (manifest thiếu w/h) → đo khi ảnh đầu tiên tải xong.
+      zimg.addEventListener("load", () => fitImage(zimg), { once: true });
+    }
+    const img = stage.querySelector("img[data-full]");
+    if (img && img.dataset.full !== img.getAttribute("src")) {
+      const full = new Image();
+      full.src = img.dataset.full;
+      // decode() trước khi gán src → đổi ảnh không nháy trắng.
+      full
+        .decode()
+        .catch(() => {})
+        .then(() => {
+          if (stage.dataset.id !== id) return;
+          img.src = full.src;
+          img.classList.remove("lowres");
+        });
+    }
+  }
+  $("#lb-name").textContent = `${it.name}.${it.ext}`;
+  $("#lb-pos").textContent = idx >= 0 ? `${idx + 1}/${view.length}` : "";
+  const dl = $("#lb-dl");
+  dl.hidden = !it.file;
+  if (it.file) dl.href = fileUrl(it.file, true);
+  $("#lb-meta").innerHTML = metaHtml(it);
+  $("#lb-prev").hidden = idx <= 0;
+  $("#lb-next").hidden = idx < 0 || idx >= view.length - 1;
+  // Tải trước ảnh kế để lướt nhanh trên mobile.
+  for (const n of [view[idx + 1], view[idx - 1]]) {
+    const nx = n && M.items[n];
+    if (nx?.thumb) new Image().src = fileUrl(nx.thumb);
+  }
+};
+
+const closeLightbox = (updateHash = true) => {
+  const lb = $("#lb");
+  if (lb.hidden) return;
+  lb.querySelectorAll("video, audio").forEach((m) => m.pause());
+  lb.hidden = true;
+  $("#lb-stage").innerHTML = "";
+  delete $("#lb-stage").dataset.id;
+  document.body.style.overflow = "";
+  if (updateHash) {
+    if (lbPushed) history.back();
+    else writeHash({ f: readHash().f }, false);
+  }
+  lbPushed = false;
+};
+
+const step = (d) => {
+  const next = view[lbIndex + d];
+  if (next) writeHash({ f: readHash().f, i: next }, false);
+};
+
+// ---------------------------------------------------------------- load
+
+const showError = (msg) => {
+  $("#error-msg").textContent = msg;
+  $("#error").hidden = false;
+  $("#title").textContent = "Lỗi";
+};
+
+const load = async () => {
+  if (!shareId) return showError("Thiếu mã share trong link.");
+  const res = await fetch(`/api/view/${encodeURIComponent(shareId)}`, { credentials: "same-origin" });
+  if (res.status === 401) {
+    const body = await res.json().catch(() => ({}));
+    $("#lock-title").textContent = body.title ? `“${body.title}” cần mật khẩu` : "Share có mật khẩu";
+    $("#lock").hidden = false;
+    $("#lock-pass").focus();
+    return;
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    return showError(body.error || `HTTP ${res.status}`);
+  }
+  M = await res.json();
+  $("#lock").hidden = true;
+  document.title = M.title;
+  $("#title").textContent = M.title;
+  $("#count").textContent = `${Object.keys(M.items).length} mục${M.updatedAt ? ` · cập nhật ${fmtDate(M.updatedAt)}` : ""}`;
+  indexFolders(M.root);
+  restoreUi();
+  render();
+};
+
+// ---------------------------------------------------------------- UI prefs + events
+
+const PREF_KEY = "eagle-view-share.prefs";
+const saveUi = () =>
+  localStorage.setItem(PREF_KEY, JSON.stringify({ sort: $("#sort").value, deep: $("#deep").checked, zoom: $("#zoom").value }));
+const restoreUi = () => {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREF_KEY) || "{}");
+    if (p.sort && SORTS[p.sort]) $("#sort").value = p.sort;
+    // Folder gốc không có item trực tiếp (chỉ có folder con) thì mặc định gộp folder con.
+    $("#deep").checked = p.deep ?? !(M.root.items || []).length;
+    if (p.zoom) $("#zoom").value = p.zoom;
+  } catch {
+    /* prefs hỏng thì bỏ qua */
+  }
+  applyZoom();
+};
+const applyZoom = () => {
+  const small = matchMedia("(max-width: 600px)").matches;
+  document.documentElement.style.setProperty("--row", small ? "96px" : `${$("#zoom").value}px`);
+};
+
+let searchTimer;
+$("#search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(render, 150);
+});
+for (const sel of ["#sort", "#deep"]) $(sel).addEventListener("change", () => (saveUi(), render()));
+$("#zoom").addEventListener("input", () => (applyZoom(), saveUi()));
+matchMedia("(max-width: 600px)").addEventListener("change", applyZoom);
+
+$("#tagbar").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tag]");
+  if (!b) return;
+  const t = b.dataset.tag;
+  activeTags.has(t) ? activeTags.delete(t) : activeTags.add(t);
+  render();
+});
+
+const openFromCell = (cell) => {
+  if (!cell) return;
+  lbPushed = true;
+  writeHash({ f: readHash().f, i: cell.dataset.id });
+};
+$("#grid").addEventListener("click", (e) => openFromCell(e.target.closest(".cell")));
+// load không nổi bọt → bắt ở capture phase.
+$("#grid").addEventListener("load", (e) => e.target.tagName === "IMG" && e.target.classList.add("ok"), true);
+$("#grid").addEventListener("keydown", (e) => e.key === "Enter" && openFromCell(e.target.closest(".cell")));
+
+$("#lb-close").addEventListener("click", () => closeLightbox());
+$("#lb-prev").addEventListener("click", () => step(-1));
+$("#lb-next").addEventListener("click", () => step(1));
+$("#lb-info").addEventListener("click", () => {
+  $("#lb-meta").hidden = !$("#lb-meta").hidden;
+  refit(); // khung panel thông tin chiếm chỗ → co lại ảnh
+});
+$("#lb-stage").addEventListener("click", (e) => {
+  const img = e.target.closest("img.zoomable");
+  if (!img) {
+    if (e.target === $("#lb-stage")) closeLightbox();
+    return;
+  }
+  const stage = $("#lb-stage");
+  const zoom = !stage.classList.contains("zoomed");
+  // Giữ điểm vừa bấm ở giữa màn hình.
+  const fx = e.offsetX / img.clientWidth;
+  const fy = e.offsetY / img.clientHeight;
+  stage.classList.toggle("zoomed", zoom);
+  fitImage(img);
+  if (zoom) {
+    requestAnimationFrame(() => {
+      stage.scrollLeft = fx * img.clientWidth - stage.clientWidth / 2;
+      stage.scrollTop = fy * img.clientHeight - stage.clientHeight / 2;
+    });
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if ($("#lb").hidden) {
+    if (e.key === "/" && document.activeElement !== $("#search")) (e.preventDefault(), $("#search").focus());
+    return;
+  }
+  if (e.key === "Escape") closeLightbox();
+  else if (e.key === "ArrowRight") step(1);
+  else if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === "i") {
+    $("#lb-meta").hidden = !$("#lb-meta").hidden;
+    refit();
+  }
+});
+
+// Vuốt trái/phải trên mobile (bỏ qua khi đang zoom hoặc chạm nhiều ngón).
+let touch = null;
+$("#lb-stage").addEventListener("touchstart", (e) => {
+  touch = e.touches.length === 1 && !$("#lb-stage").classList.contains("zoomed") ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() } : null;
+}, { passive: true });
+$("#lb-stage").addEventListener("touchend", (e) => {
+  if (!touch || window.visualViewport?.scale > 1.01) return;
+  const dx = e.changedTouches[0].clientX - touch.x;
+  const dy = e.changedTouches[0].clientY - touch.y;
+  if (Date.now() - touch.t < 600 && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) step(dx < 0 ? 1 : -1);
+  else if (Date.now() - touch.t < 600 && dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5) closeLightbox();
+  touch = null;
+});
+
+window.addEventListener("popstate", render);
+window.addEventListener("hashchange", render);
+
+$("#lock-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("#lock-err").textContent = "";
+  const res = await fetch(`/api/view/${encodeURIComponent(shareId)}/unlock`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ password: $("#lock-pass").value }),
+    credentials: "same-origin",
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    $("#lock-err").textContent = body.error || `HTTP ${res.status}`;
+    return;
+  }
+  load();
+});
+
+load().catch((err) => showError(String(err?.message || err)));

@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#16171a">
+  <meta name="robots" content="noindex">
+  <title>Eagle View Share</title>
+  <link rel="stylesheet" href="/viewer.css">
+  <script type="module" src="/viewer.js"></script>
+</head>
+<body>
+  <header id="top">
+    <div class="row">
+      <h1 id="title">Đang tải…</h1>
+      <span id="count" class="muted"></span>
+    </div>
+    <nav id="crumbs" aria-label="Folder"></nav>
+    <div class="row tools">
+      <input id="search" type="search" placeholder="Tìm tên, tag, ghi chú…" autocomplete="off" enterkeyhint="search">
+      <select id="sort" aria-label="Sắp xếp">
+        <option value="imported-desc">Mới thêm</option>
+        <option value="imported-asc">Cũ nhất</option>
+        <option value="name-asc">Tên A→Z</option>
+        <option value="name-desc">Tên Z→A</option>
+        <option value="size-desc">Dung lượng lớn</option>
+        <option value="star-desc">Đánh giá</option>
+      </select>
+      <label class="check" title="Hiện cả item trong mọi folder con">
+        <input id="deep" type="checkbox"> Gồm folder con
+      </label>
+      <input id="zoom" type="range" min="120" max="360" step="20" value="200" aria-label="Cỡ ảnh">
+    </div>
+    <div id="tagbar" class="tags"></div>
+  </header>
+
+  <main>
+    <section id="folders" class="folders"></section>
+    <section id="grid" class="grid"></section>
+    <p id="empty" class="muted center" hidden>Không có mục nào.</p>
+  </main>
+
+  <section id="lock" class="lock" hidden>
+    <form id="lock-form">
+      <h2 id="lock-title">Share có mật khẩu</h2>
+      <input id="lock-pass" type="password" placeholder="Mật khẩu" autocomplete="current-password" required>
+      <button type="submit">Mở</button>
+      <p id="lock-err" class="err"></p>
+    </form>
+  </section>
+
+  <section id="error" class="lock" hidden>
+    <div><h2>Không mở được share</h2><p id="error-msg" class="muted"></p></div>
+  </section>
+
+  <div id="lb" class="lb" hidden>
+    <div class="lb-bar">
+      <span id="lb-pos" class="muted"></span>
+      <span id="lb-name" class="lb-name"></span>
+      <button id="lb-info" title="Thông tin (i)">ⓘ</button>
+      <a id="lb-dl" title="Tải file gốc" download>⤓</a>
+      <button id="lb-close" title="Đóng (Esc)">✕</button>
+    </div>
+    <div class="lb-body">
+      <button id="lb-prev" class="lb-nav prev" aria-label="Trước">‹</button>
+      <div id="lb-stage" class="lb-stage"></div>
+      <button id="lb-next" class="lb-nav next" aria-label="Sau">›</button>
+      <aside id="lb-meta" class="lb-meta" hidden></aside>
+    </div>
+  </div>
+</body>
+</html>

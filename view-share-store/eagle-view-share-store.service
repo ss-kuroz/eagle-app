@@ -1,0 +1,66 @@
+# Eagle View Share store — server.
+# Installed to /etc/systemd/system/eagle-view-share-store.service by
+# view-share-store/scripts/deploy.mjs (eagle-app repo); mirrored in the ops
+# project under config/systemd/.
+#
+# Listens on 127.0.0.1:8791 (Workers VPC service eagle-view-share-store through the
+# "<tunnel>" tunnel → Worker eagle-view-share) and on the Tailscale IP
+# <server-tailscale-ip>:8791 (Eagle plugins upload over the tailnet). Never on a public interface.
+# Every route needs `Authorization: Bearer <TOKEN>` (= EAGLE_VIEW_SHARE_TOKEN).
+
+[Unit]
+Description=Eagle View Share store (files + manifests for eagle-view-share)
+Documentation=file:///opt/eagle-view-share-store/README.md
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=eagle-view-share
+Group=eagle-view-share
+WorkingDirectory=/opt/eagle-view-share-store
+Environment=NODE_ENV=production
+Environment=TZ=Asia/Ho_Chi_Minh
+Environment=STORE_ROOT=/var/lib/eagle-view-share
+Environment=PORT=8791
+# TOKEN, HOSTS (+ optional MIN_FREE_BYTES). Root-owned, mode 600.
+EnvironmentFile=/etc/eagle-view-share-store.env
+ExecStart=/usr/bin/node /opt/eagle-view-share-store/server.mjs
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+
+# Ưu tiên thấp, giới hạn bộ nhớ: nhường các service khác trên server.
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=5
+MemoryHigh=768M
+MemoryMax=1G
+TasksMax=128
+LimitNOFILE=4096
+
+StateDirectory=eagle-view-share
+StateDirectoryMode=0750
+UMask=0027
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/eagle-view-share
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

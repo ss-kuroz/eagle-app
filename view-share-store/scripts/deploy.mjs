@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+/**
+ * deploy.mjs — đưa eagle-view-share-store lên server. Idempotent.
+ *
+ *   node scripts/deploy.mjs [--host <ssh-host>] [--force-restart]
+ *
+ * 1. Đọc EAGLE_VIEW_SHARE_TOKEN từ root .env (không in ra).
+ * 2. Gom server.mjs + lib/ + README.md (app/) và unit + install-server.sh vào .temp/bundle.
+ * 3. scp lên /root/.eagle-view-share-store-deploy rồi chạy install-server.sh bằng root; token
+ *    đi qua STDIN của ssh, không nằm trong argv ở máy nào.
+ * In JSON health ra stdout; lỗi ra stderr, exit ≠ 0.
+ */
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const { values: a } = parseArgs({ options: { host: { type: "string", default: "<ssh-host>" }, "force-restart": { type: "boolean", default: false } } });
+const envFile = join(root, "..", "..", "..", ".env");
+const REMOTE = "/root/.eagle-view-share-store-deploy";
+
+const die = (msg) => {
+  console.error(`deploy: ${msg}`);
+  process.exit(1);
+};
+
+const line = readFileSync(envFile, "utf8").split(/\r?\n/).find((l) => /^\s*EAGLE_VIEW_SHARE_TOKEN\s*=/.test(l));
+const token = line ? line.split("=").slice(1).join("=").trim().replace(/^["']|["']$/g, "") : "";
+if (token.length < 24) die(`EAGLE_VIEW_SHARE_TOKEN thiếu/ngắn trong ${envFile}`);
+if (!/^[A-Za-z0-9._~+/=-]+$/.test(token)) die("token có ký tự không hỗ trợ");
+
+const bundle = join(root, ".temp", "bundle");
+rmSync(bundle, { recursive: true, force: true });
+mkdirSync(join(bundle, "app"), { recursive: true });
+for (const f of ["server.mjs", "lib", "README.md", "package.json"]) cpSync(join(root, f), join(bundle, "app", f), { recursive: true });
+cpSync(join(root, "eagle-view-share-store.service"), join(bundle, "eagle-view-share-store.service"));
+cpSync(join(root, "deploy", "install-server.sh"), join(bundle, "install-server.sh"));
+
+const run = (cmd, args, input) => {
+  const r = spawnSync(cmd, args, { input, encoding: "utf8", stdio: [input ? "pipe" : "ignore", "pipe", "pipe"] });
+  if (r.status !== 0) die(`${cmd} ${args.slice(0, 2).join(" ")} lỗi:\n${r.stderr || r.stdout}`);
+  return r.stdout;
+};
+
+run("ssh", [a.host, `rm -rf ${REMOTE} && mkdir -p ${REMOTE} && chmod 700 ${REMOTE}`]);
+run("scp", ["-q", "-r", `${bundle}/app`, `${bundle}/eagle-view-share-store.service`, `${bundle}/install-server.sh`, `${a.host}:${REMOTE}/`]);
+const out = run("ssh", [a.host, `${a["force-restart"] ? "FORCE_RESTART=1 " : ""}bash ${REMOTE}/install-server.sh ${REMOTE}`], `${token}\n`);
+rmSync(bundle, { recursive: true, force: true });
+process.stdout.write(out);

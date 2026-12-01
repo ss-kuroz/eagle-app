@@ -1,0 +1,32 @@
+# eagle-view-share-store
+
+Kho file của **View Share** trên server, thay cho R2. Plugin Eagle upload thẳng vào
+đây qua Tailscale. PC và server cùng LAN nên Tailscale đi trực tiếp: đo được ~334 Mbit/s,
+trong khi upload từ PC lên Cloudflare chỉ ~1,5 Mbit/s. Worker `eagle-view-share` đọc kho
+qua Workers VPC service `eagle-view-share-store` (Cloudflare Tunnel → `127.0.0.1:8791`)
+để phục vụ người xem.
+
+- Node 22, không dependency. `server.mjs` (HTTP) + `lib/store.mjs` (đĩa).
+- Nghe `127.0.0.1:8791` (cho VPC) và `<IP Tailscale>:8791` (cho plugin); không có cổng
+  public. Mọi route cần `Authorization: Bearer <EAGLE_VIEW_SHARE_TOKEN>`.
+- Dữ liệu ở `/var/lib/eagle-view-share/shares/<id>/{manifest.json,i/…}`, file đang upload
+  ở `tmp/` (rename nguyên tử khi xong, file bỏ dở > 24 h bị dọn). Kho từ chối upload
+  (507) khi đĩa trống < 5 GiB.
+- Danh sách route nằm ở đầu `server.mjs`.
+
+## Deploy / chạy
+
+```powershell
+node scripts/deploy.mjs          # scp + cài unit + /etc/eagle-view-share-store.env + health check
+node scripts/deploy.mjs --force-restart
+npm test                         # test kho (không cần server)
+```
+
+Chạy local để test cùng `wrangler dev`:
+
+```powershell
+$env:TOKEN="local-test-token-0123456789"; $env:STORE_ROOT=".temp/store"; $env:MIN_FREE_BYTES="0"; node server.mjs
+```
+
+Trên server: `systemctl status eagle-view-share-store`, `journalctl -u eagle-view-share-store`.
+Ghi chú vận hành nằm ở tài liệu vận hành riêng (ngoài repo).

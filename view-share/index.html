@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="css/style.css">
+  <script type="text/javascript" src="js/plugin.js"></script>
+</head>
+
+<body>
+  <header>
+    <h1>View Share</h1>
+    <span id="live-state" class="pill" title="Live sync chạy nền mỗi khi Eagle mở">Live sync: —</span>
+  </header>
+
+  <details id="conn" class="card">
+    <summary>Kết nối <span id="conn-state" class="pill">chưa kiểm tra</span></summary>
+    <p id="token-src" class="muted small"></p>
+    <div class="grid2">
+      <label>Kho trên server (Tailscale)
+        <input id="store-url" type="url" placeholder="http://<server-tailscale-ip>:8791" spellcheck="false">
+      </label>
+      <label>Link công khai (Worker)
+        <input id="base-url" type="url" placeholder="https://eagle-view-share.<subdomain>.workers.dev" spellcheck="false">
+      </label>
+      <label>Admin token
+        <input id="token" type="password" placeholder="EAGLE_VIEW_SHARE_TOKEN trong .env" spellcheck="false" autocomplete="off">
+      </label>
+    </div>
+    <div class="row">
+      <button id="btn-test">Lưu &amp; kiểm tra</button>
+      <span id="conn-msg" class="muted"></span>
+    </div>
+  </details>
+
+  <details id="defaults" class="card">
+    <summary>Mặc định khi share <span class="muted small">(dùng cho cả plugin “Share folder”)</span></summary>
+    <div class="checks">
+      <label class="check"><input id="d-subfolders" type="checkbox"> Gồm folder con</label>
+      <label class="check" title="Tắt = chỉ thumbnail/preview (nhẹ; không tải về được file gốc)">
+        <input id="d-originals" type="checkbox"> Upload file gốc, tối đa
+        <input id="d-max" type="number" min="0" step="50" class="num"> MB/file <span class="muted small">(0 = không giới hạn; file lớn hơn chỉ có preview)</span>
+      </label>
+      <label class="check" id="d-previews-label" title="Video .mov MJPEG/PNG/ProRes… trình duyệt không phát được → MP4 H.264 ≤720p. Cần FFmpeg.">
+        <input id="d-previews" type="checkbox"> Tạo video preview MP4 cho web/điện thoại
+      </label>
+      <label class="check" title="Khi Eagle đang mở, thêm/xoá/sửa item trong folder là trang share tự cập nhật">
+        <input id="d-live" type="checkbox"> Live sync (tự cập nhật khi folder đổi)
+      </label>
+    </div>
+  </details>
+
+  <section class="card">
+    <div class="row between">
+      <div>
+        <div class="muted small">Folder đang chọn trong Eagle</div>
+        <div id="folder-name" class="folder-name">— chưa chọn folder —</div>
+        <div id="folder-info" class="muted small"></div>
+      </div>
+      <button id="btn-refresh" title="Đọc lại folder đang chọn">↻</button>
+    </div>
+
+    <div class="grid2">
+      <label>Tiêu đề trang
+        <input id="title" type="text" placeholder="Mặc định = tên folder">
+      </label>
+      <div class="checks">
+        <label class="check"><input id="use-pass" type="checkbox"> Bảo vệ bằng mật khẩu</label>
+        <input id="password" type="text" placeholder="Mật khẩu" hidden autocomplete="off">
+      </div>
+    </div>
+
+    <div class="row">
+      <button id="btn-publish" class="primary" disabled>Share folder này</button>
+      <button id="btn-publish-new" hidden title="Tạo một link khác cho folder này (link cũ vẫn giữ)">Tạo link mới</button>
+      <button id="btn-unshare" class="danger" hidden title="Xoá trang và mọi file của share này trên server">Ngừng share</button>
+      <button id="btn-cancel" hidden>Huỷ</button>
+      <span id="pub-msg" class="muted"></span>
+    </div>
+    <div id="progress" class="progress" hidden><div></div></div>
+
+    <div id="result" class="result" hidden>
+      <input id="result-url" type="text" readonly>
+      <button id="btn-copy">Copy link</button>
+      <button id="btn-open">Mở</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row between">
+      <h2>Các share <span id="storage" class="muted small"></span></h2>
+      <button id="btn-reload-list" title="Tải lại danh sách">↻</button>
+    </div>
+    <div id="shares" class="shares"><p class="muted">Chưa kết nối.</p></div>
+  </section>
+</body>
+</html>

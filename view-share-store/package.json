@@ -1,0 +1,11 @@
+{
+  "name": "eagle-view-share-store",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "deploy": "node scripts/deploy.mjs"
+  }
+}

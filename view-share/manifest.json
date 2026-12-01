@@ -1,0 +1,25 @@
+{
+    "id": "2fbfd005-e125-4855-90b4-6288fb808bb6",
+    "version": "1.1.0",
+    "platform": "all",
+    "arch": "all",
+    "name": "View Share",
+    "logo": "/logo.png",
+    "keywords": [
+        "share",
+        "web",
+        "gallery",
+        "cloudflare",
+        "folder",
+        "link"
+    ],
+    "devTools": false,
+    "main": {
+        "url": "index.html",
+        "width": 760,
+        "height": 720,
+        "minWidth": 460,
+        "minHeight": 420,
+        "serviceMode": true
+    }
+}

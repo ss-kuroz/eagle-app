@@ -1,0 +1,17 @@
+{
+    "id": "1afa6391-e9d3-4bc0-84a1-a4e299b5571e",
+    "version": "1.0.0",
+    "platform": "all",
+    "arch": "all",
+    "name": "Share folder",
+    "logo": "/logo.png",
+    "keywords": ["share", "web", "link", "folder", "cloudflare"],
+    "devTools": false,
+    "main": {
+        "url": "index.html",
+        "width": 460,
+        "height": 300,
+        "minWidth": 380,
+        "minHeight": 240
+    }
+}

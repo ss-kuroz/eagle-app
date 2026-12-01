@@ -1,0 +1,87 @@
+# eagle-view-share (Worker)
+
+Phần công khai của **View Share**: trang xem `/s/<mã>` cho folder Eagle đã share. Trang mở
+được trên mọi trình duyệt (điện thoại, máy tính bảng, máy tính) và người xem không cần
+cài Eagle.
+
+```
+Plugin Eagle ──Tailscale (LAN ~334 Mbit/s)──▶ server: eagle-view-share-store :8791
+                                                   /var/lib/eagle-view-share
+Người xem ──▶ Worker eagle-view-share ──VPC service eagle-view-share-store──▶ Cloudflare Tunnel ──▶ 127.0.0.1:8791
+              (edge cache cho share không mật khẩu)
+```
+
+- File và manifest nằm trên **server** (`../view-share-store/`), không còn dùng R2.
+  Worker chỉ đọc kho qua binding `STORE` (Workers VPC service `eagle-view-share-store`,
+  id `<vpc-service-id>`, tunnel `<tunnel-id>` dùng chung với
+  các service khác). Upload và quản lý không đi qua Worker.
+- Secret `ADMIN_TOKEN` = `EAGLE_VIEW_SHARE_TOKEN` trong root `.env`. Worker dùng nó làm
+  bearer khi gọi kho và làm khoá HMAC cho cookie mật khẩu. Người xem không cần token.
+- Mã share có 12 ký tự ngẫu nhiên, nên người không có link sẽ không đoán ra được. Mật
+  khẩu được băm PBKDF2 ở kho và kiểm tra bằng WebCrypto ở Worker; khi mở khoá, Worker
+  cấp cookie HMAC 30 ngày. Đổi mật khẩu thì mọi cookie cũ mất hiệu lực.
+
+## Cache & độ trễ
+
+- **Manifest**: cache trong isolate 2 s, rồi Cache API của colo 3 s. Đổi, ngừng share
+  hoặc đặt mật khẩu có hiệu lực sau tối đa ~5 s. Khi cache trúng, đọc manifest mất
+  ~0–30 ms; khi trượt thì phải hỏi kho qua VPC, ~120–340 ms.
+- **File** của share không mật khẩu được lưu trong `caches.default` theo URL chuẩn,
+  immutable 1 năm (vì key có version). Request có Range mà cache trượt thì được chuyển
+  thẳng cho kho, đồng thời kéo bản đầy đủ về cache ở nền (object ≤ 200 MB). Trước khi
+  trả bất kỳ file nào, Worker luôn kiểm manifest: share đã ngừng hoặc item đã bỏ trả 404
+  dù edge vẫn còn bản cache. Header `x-vs-cache` (hit/miss/bypass) và `server-timing`
+  giúp đo độ trễ.
+- server tắt hoặc tunnel đứt → `/api/view` và `/f` trả 503 "Kho trên server đang không
+  truy cập được"; trang `/s/` vẫn mở và báo lỗi.
+
+## Deploy
+
+```powershell
+npm install
+npm run setup                                    # wrangler deploy + secret ADMIN_TOKEN
+node ..\view-share-store\scripts\deploy.mjs      # kho trên server (systemd)
+```
+
+## Dev / test
+
+```powershell
+# kho local + Worker local (wrangler dev đọc STORE_URL thay cho binding VPC)
+echo "ADMIN_TOKEN=local-test-token-0123456789`nSTORE_URL=http://127.0.0.1:8791" > .dev.vars
+$env:TOKEN="local-test-token-0123456789"; $env:STORE_ROOT=".temp/store"; $env:MIN_FREE_BYTES="0"; node ..\view-share-store\server.mjs
+npm run dev                                       # wrangler dev :8797
+$env:VS_BASE="http://127.0.0.1:8797"; $env:VS_TOKEN="local-test-token-0123456789"; npm test
+# prod: VS_BASE=https://eagle-view-share…workers.dev VS_STORE=http://<server-tailscale-ip>:8791 VS_TOKEN=<token .env>
+```
+
+`wrangler dev` không đọc lại `.dev.vars` khi file đổi, nên sửa xong phải chạy lại. `npm run
+dev` chạy qua `scripts/local-tmp.mjs`, vì workerd trên máy này không tạo được thư mục
+trong `%TEMP%`. Test dùng chính `../view-share/js/*.js`. Phạm vi kiểm: upload stream
+95 MB, Range/416, CSP sandbox, tên file tải về tiếng Việt, upload phần chênh lệch, dọn
+file cũ, mật khẩu (băm ở Node, kiểm bằng WebCrypto), xoá share, transcode preview, live
+sync. Thiếu `VS_BASE` thì test cần Worker tự skip. Đo trên prod ngày 2026-12-01: cả bộ
+test 46 s; folder Fire (17 `.mov`, 1,47 GB gồm file gốc và preview) publish xong 44 s.
+
+## Publish từ CLI (không cần mở Eagle)
+
+```powershell
+node scripts/publish-library.mjs --library D:\My.library --list
+node scripts/publish-library.mjs --library D:\My.library --folder <id|tên> [--no-originals] [--password …]
+```
+
+CLI đọc `metadata.json` của library ngay trên đĩa và upload thẳng vào kho (`--store`, mặc
+định `http://<server-tailscale-ip>:8791`). Token lấy từ `EAGLE_VIEW_SHARE_TOKEN`.
+
+## Bố cục kho
+
+```
+shares/<id>/manifest.json                 tiêu đề, cây folder, item (passwordHash chỉ admin/Worker thấy)
+shares/<id>/i/<itemId>/t<mtime>-<size>/thumb.png
+shares/<id>/i/<itemId>/v<modifiedAt>-<size>/file.<ext> | preview.mp4
+```
+
+Danh sách route admin/internal nằm ở đầu `../view-share-store/server.mjs`. File người
+dùng được phục vụ kèm `Content-Security-Policy: sandbox` và `nosniff` (trừ PDF), nên
+SVG/HTML có script không chạy được trên origin này.
+
+Bucket R2 `eagle-view-share` (rỗng) còn từ bản cũ và không còn được dùng.

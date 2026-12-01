@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="css/style.css">
+  <style>
+    body { display: flex; flex-direction: column; gap: 10px; }
+    .folder-name { font-size: 16px; }
+    .state { min-height: 1.4em; }
+    .result input { font-size: 13px; }
+  </style>
+  <script type="text/javascript" src="js/plugin.js"></script>
+</head>
+<body>
+  <div>
+    <div class="muted small">Share folder</div>
+    <div id="folder-name" class="folder-name">…</div>
+    <div id="folder-info" class="muted small"></div>
+  </div>
+  <div id="state" class="state muted">Đang chuẩn bị…</div>
+  <div id="progress" class="progress" hidden><div></div></div>
+  <div id="result" class="result" hidden>
+    <input id="result-url" type="text" readonly>
+    <button id="btn-copy">Copy</button>
+    <button id="btn-open">Mở</button>
+  </div>
+  <div class="row">
+    <button id="btn-cancel" hidden>Huỷ</button>
+    <button id="btn-again" hidden>Share folder đang chọn</button>
+    <span class="muted small">Quản lý / ngừng share / live sync: mở plugin <b>View Share</b>.</span>
+  </div>
+</body>
+</html>

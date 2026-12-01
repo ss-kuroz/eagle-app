@@ -1,0 +1,15 @@
+{
+  "name": "eagle-view-share",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/local-tmp.mjs wrangler dev --port 8797",
+    "test": "node --test test/*.test.js",
+    "deploy": "wrangler deploy",
+    "setup": "node scripts/setup.mjs",
+    "publish-library": "node scripts/publish-library.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.161.0"
+  }
+}

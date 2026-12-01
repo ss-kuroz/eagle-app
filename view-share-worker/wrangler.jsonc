@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "eagle-view-share",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "run_worker_first": ["/", "/api/*", "/s/*", "/f/*"]
+  },
+  // Kho file trên server (view-share-store) qua Cloudflare Tunnel.
+  "vpc_services": [{ "binding": "STORE", "service_id": "<vpc-service-id>" }],
+  "observability": { "enabled": true }
+}
