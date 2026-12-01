@@ -158,7 +158,7 @@ gian transcode.
 **Trang xem**: lưới justified theo tỉ lệ ảnh, tìm theo tên/tag/ghi chú (không dấu
 cũng được), lọc theo tag, sắp xếp, "Gồm folder con". Lightbox dùng ←/→, vuốt trên
 điện thoại, vuốt xuống để đóng, nút Back cũng đóng được. Ảnh hiện thumbnail trước
-ở đúng kích thước cuối (mờ) rồi đổi tại chỗ sang bản gốc (rõ), khung ảnh không nhảy; bấm để zoom 100%. Video/audio phát ngay; PDF mở tab mới; định
+luôn vừa màn hình theo tỉ lệ (phóng to cả file nhỏ), hiện thumbnail mờ rồi đổi tại chỗ sang bản gốc rõ, khung không nhảy; bấm để zoom (kích thước gốc, tối thiểu 2×). GIF trong lưới phát khi rê chuột trên máy tính. Video/audio phát ngay; PDF mở tab mới; định
 dạng khác (PSD, AEP, font…) hiện thumbnail kèm nút tải. Link có OG preview (tiêu đề
 + ảnh đầu) khi gửi qua Zalo/Messenger; share có mật khẩu thì không lộ ảnh.
 

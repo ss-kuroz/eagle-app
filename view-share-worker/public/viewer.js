@@ -157,9 +157,11 @@ const renderGrid = (list) => {
       const r = it.w && it.h ? Math.min(Math.max(it.w / it.h, 0.3), 4) : 1;
       const k = kindOf(it);
       const src = it.thumb ? fileUrl(it.thumb) : k === "image" && it.file ? fileUrl(it.file) : null;
+      // GIF: hover trên máy tính thì phát file gốc (thumbnail của Eagle là ảnh tĩnh).
+      const anim = it.ext === "gif" && it.file && src !== fileUrl(it.file) ? `data-anim="${fileUrl(it.file)}"` : "";
       const badge = k === "video" || it.ext === "gif" ? `<span class="badge">${esc(it.ext)}</span>` : "";
       return `<div class="cell" tabindex="0" data-id="${esc(it.id)}" style="--r:${r.toFixed(4)};--c:${esc(it.color || "#222")}">
-        ${src ? `<img loading="lazy" decoding="async" src="${src}" alt="${esc(it.name)}">` : `<div class="ph">${esc(it.ext)}</div>`}
+        ${src ? `<img loading="lazy" decoding="async" src="${src}" ${anim} alt="${esc(it.name)}">` : `<div class="ph">${esc(it.ext)}</div>`}
         ${k === "video" ? '<span class="play"></span>' : ""}${badge}
         <div class="cap">${esc(it.name)}</div>
       </div>`;
@@ -216,7 +218,7 @@ const stageHtml = (it) => {
   }
   if (k === "video" && (it.preview || it.file)) {
     // preview.mp4 (H.264) ưu tiên; file gốc chỉ dùng khi trình duyệt phát được.
-    return `<video controls playsinline autoplay loop preload="metadata" ${thumb ? `poster="${thumb}"` : ""} src="${fileUrl(it.preview || it.file)}"></video>`;
+    return `<video controls playsinline autoplay loop preload="metadata" ${dims} ${thumb ? `poster="${thumb}"` : ""} src="${fileUrl(it.preview || it.file)}"></video>`;
   }
   if (it.file && k === "audio") {
     return `<div class="other">${thumb ? `<img src="${thumb}" alt="">` : ""}<audio controls autoplay src="${fileUrl(it.file)}"></audio></div>`;
@@ -229,23 +231,26 @@ const stageHtml = (it) => {
 };
 
 /**
- * Đặt kích thước hiển thị của ảnh lightbox theo kích thước GỐC (data-w/h), co vừa khung,
- * không phóng quá 100 %. Thumbnail và file gốc dùng chung khung này nên không bị nhảy.
- * Khi zoom: hiện đúng 100 % kích thước gốc.
+ * Đặt kích thước hiển thị của ảnh/video lightbox theo tỉ lệ GỐC (data-w/h): luôn co hoặc
+ * PHÓNG cho vừa khung (giữ tỉ lệ), kể cả file nhỏ hơn màn hình. Thumbnail và file gốc
+ * dùng chung khung nên không bị nhảy. Zoom (chỉ ảnh): kích thước gốc, tối thiểu 2× khung
+ * vừa màn hình để file nhỏ vẫn phóng to được.
  */
-const fitImage = (img) => {
+const fitImage = (el) => {
   const stage = $("#lb-stage");
-  const w = Number(img.dataset.w) || img.naturalWidth;
-  const h = Number(img.dataset.h) || img.naturalHeight;
+  const w = Number(el.dataset.w) || el.naturalWidth || el.videoWidth;
+  const h = Number(el.dataset.h) || el.naturalHeight || el.videoHeight;
   if (!w || !h) return;
-  const scale = stage.classList.contains("zoomed") ? 1 : Math.min(1, stage.clientWidth / w, stage.clientHeight / h);
-  img.style.width = `${Math.round(w * scale)}px`;
-  img.style.height = `${Math.round(h * scale)}px`;
+  const fit = Math.min(stage.clientWidth / w, stage.clientHeight / h);
+  const zoomed = stage.classList.contains("zoomed") && el.tagName === "IMG";
+  const scale = zoomed ? Math.max(1, fit * 2) : fit;
+  el.style.width = `${Math.round(w * scale)}px`;
+  el.style.height = `${Math.round(h * scale)}px`;
 };
 
 const refit = () => {
-  const img = $("#lb-stage img.zoomable");
-  if (img && !$("#lb").hidden) fitImage(img);
+  const el = $("#lb-stage img.zoomable, #lb-stage video");
+  if (el && !$("#lb").hidden) fitImage(el);
 };
 window.addEventListener("resize", refit);
 
@@ -270,11 +275,11 @@ const openLightbox = (id) => {
         it.file ? `<a href="${fileUrl(it.file, true)}">Tải ${esc(it.ext.toUpperCase())} (${fmtSize(it.size)})</a>` : ""
       }</div>`;
     });
-    const zimg = stage.querySelector("img.zoomable");
+    const zimg = stage.querySelector("img.zoomable, video");
     if (zimg) {
       fitImage(zimg);
-      // Chưa biết kích thước gốc (manifest thiếu w/h) → đo khi ảnh đầu tiên tải xong.
-      zimg.addEventListener("load", () => fitImage(zimg), { once: true });
+      // Chưa biết kích thước gốc (manifest thiếu w/h) → đo khi ảnh/video tải xong.
+      zimg.addEventListener(zimg.tagName === "VIDEO" ? "loadedmetadata" : "load", () => fitImage(zimg), { once: true });
     }
     const img = stage.querySelector("img[data-full]");
     if (img && img.dataset.full !== img.getAttribute("src")) {
@@ -403,6 +408,28 @@ const openFromCell = (cell) => {
   writeHash({ f: readHash().f, i: cell.dataset.id });
 };
 $("#grid").addEventListener("click", (e) => openFromCell(e.target.closest(".cell")));
+// GIF phát khi rê chuột (chỉ thiết bị có chuột; cảm ứng không có hover thật).
+// Ảnh tĩnh giữ nguyên tới khi GIF tải xong rồi mới đổi, rời chuột thì về ảnh tĩnh.
+const canHover = matchMedia("(hover: hover) and (pointer: fine)");
+$("#grid").addEventListener("mouseover", (e) => {
+  const cell = e.target.closest(".cell");
+  const img = cell?.querySelector("img[data-anim]");
+  if (!img || !canHover.matches || cell.contains(e.relatedTarget) || img.dataset.playing) return;
+  img.dataset.playing = "1";
+  img.dataset.still ||= img.src;
+  cell.classList.add("playing");
+  const gif = new Image();
+  gif.onload = () => img.dataset.playing && (img.src = gif.src);
+  gif.src = img.dataset.anim;
+});
+$("#grid").addEventListener("mouseout", (e) => {
+  const cell = e.target.closest(".cell");
+  const img = cell?.querySelector("img[data-anim]");
+  if (!img || cell.contains(e.relatedTarget) || !img.dataset.playing) return;
+  delete img.dataset.playing;
+  cell.classList.remove("playing");
+  img.src = img.dataset.still;
+});
 // load không nổi bọt → bắt ở capture phase.
 $("#grid").addEventListener("load", (e) => e.target.tagName === "IMG" && e.target.classList.add("ok"), true);
 $("#grid").addEventListener("keydown", (e) => e.key === "Enter" && openFromCell(e.target.closest(".cell")));
