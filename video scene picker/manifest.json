@@ -1,0 +1,18 @@
+{
+    "id": "c98ce27b-8b51-4cd2-8261-2907ba3777c7",
+    "version": "1.0.0",
+    "platform": "all",
+    "arch": "all",
+    "name": "Video Scene Picker",
+    "logo": "/logo.png",
+    "keywords": ["video", "scene", "cut", "frame", "screenshot", "ffmpeg"],
+    "devTools": false,
+    "dependencies": ["ffmpeg"],
+    "main": {
+        "url": "index.html",
+        "width": 960,
+        "height": 720,
+        "minWidth": 600,
+        "minHeight": 440
+    }
+}

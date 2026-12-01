@@ -1,12 +1,77 @@
 <!DOCTYPE html>
-<html>
+<html lang="vi">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-    <script type="text/javascript" src="js/plugin.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <link rel="stylesheet" href="css/style.css">
+  <script type="text/javascript" src="js/plugin.js"></script>
 </head>
 
 <body>
-	<div id="message"></div>
+  <header>
+    <h1>Split video into GIFs</h1>
+    <button id="btn-refresh" title="Đọc lại video đang chọn trong Eagle">↻ Lấy video đang chọn</button>
+  </header>
+
+  <section id="ffmpeg-missing" hidden>
+    <p>Chưa có FFmpeg. Cài plugin phụ thuộc FFmpeg của Eagle để tiếp tục.</p>
+    <button id="btn-install-ffmpeg">Cài FFmpeg</button>
+  </section>
+
+  <section class="settings">
+    <label title="Cao = bắt nhiều cut hơn (cả jump cut cùng bối cảnh). Kéo là cập nhật ngay, không cần detect lại.">
+      Độ nhạy cut <output id="out-sensitivity">60</output>
+      <input id="sensitivity" type="range" min="0" max="100" step="1" value="60">
+    </label>
+    <label title="Shot ngắn hơn mức này bị gộp vào shot trước">
+      Shot tối thiểu (s)
+      <input id="min-shot" type="number" min="0" step="0.1" value="0.5">
+    </label>
+    <label title="0 = không giới hạn; shot dài hơn sẽ bị chia nhỏ">
+      GIF dài tối đa (s)
+      <input id="max-shot" type="number" min="0" step="0.5" value="0">
+    </label>
+    <label>
+      FPS
+      <input id="fps" type="number" min="1" max="50" step="1" value="12">
+    </label>
+    <label title="0 = giữ kích thước gốc">
+      Rộng (px)
+      <input id="width" type="number" min="0" step="10" value="480">
+    </label>
+    <label>
+      Dither
+      <select id="dither">
+        <option value="bayer">bayer (file nhỏ)</option>
+        <option value="sierra2_4a">sierra2_4a (mịn)</option>
+        <option value="floyd_steinberg">floyd_steinberg</option>
+        <option value="none">none</option>
+      </select>
+    </label>
+    <label class="check" title="Tạo folder '&lt;tên video&gt; – GIFs' để chứa kết quả">
+      <input id="new-folder" type="checkbox" checked> Tạo folder riêng
+    </label>
+    <label class="check" title="Mở plugin hoặc đổi video đang chọn là tự detect">
+      <input id="auto-detect" type="checkbox" checked> Tự detect khi mở
+    </label>
+    <label class="check" title="Tạo GIF preview nhỏ ở nền; rê chuột lên shot để xem">
+      <input id="hover-play" type="checkbox" checked> Play GIF khi hover
+    </label>
+  </section>
+
+  <section class="actions">
+    <button id="btn-detect" class="primary">1. Detect cut</button>
+    <button id="btn-convert" class="primary" disabled>2. Convert → GIF & import</button>
+    <button id="btn-cancel" disabled>Huỷ</button>
+    <span id="status"></span>
+    <label class="zoom" title="Kích thước preview — Ctrl + lăn chuột / Ctrl + = − 0">
+      🔍 <input id="zoom" type="range" min="110" max="560" step="10" value="180">
+    </label>
+  </section>
+  <progress id="progress" max="1" value="0"></progress>
+
+  <main id="videos">
+    <p class="empty">Chọn một hoặc nhiều video trong Eagle — plugin tự nhận.</p>
+  </main>
 </body>
 </html>

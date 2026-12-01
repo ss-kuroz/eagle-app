@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <link rel="stylesheet" href="css/style.css">
+  <script type="text/javascript" src="js/plugin.js"></script>
+</head>
+
+<body>
+  <header>
+    <h1>Video Scene Picker</h1>
+    <label class="check" title="Chọn video khác trong Eagle là plugin tự detect scene, không cần bấm gì">
+      <input id="auto" type="checkbox" checked> Tự detect khi chọn video
+    </label>
+    <button id="btn-refresh" title="Đọc lại video đang chọn trong Eagle">↻ Lấy video đang chọn</button>
+  </header>
+
+  <section id="ffmpeg-missing" hidden>
+    <p>Chưa có FFmpeg. Cài plugin phụ thuộc FFmpeg của Eagle để tiếp tục.</p>
+    <button id="btn-install-ffmpeg">Cài FFmpeg</button>
+  </section>
+
+  <section class="settings">
+    <label title="Càng thấp càng nhạy (bắt cả chuyển cảnh nhẹ). 0.3 hợp với đa số video.">
+      Độ nhạy cut <output id="out-threshold">0.30</output>
+      <input id="threshold" type="range" min="0.05" max="0.8" step="0.01" value="0.3">
+    </label>
+    <label title="Scene ngắn hơn mức này bị gộp vào scene trước">
+      Scene tối thiểu (s)
+      <input id="min-shot" type="number" min="0" step="0.1" value="0.5">
+    </label>
+    <label title="Frame nào trong mỗi scene được lấy làm ảnh">
+      Lấy frame
+      <select id="frame-mode">
+        <option value="middle">giữa scene</option>
+        <option value="start">đầu scene</option>
+        <option value="end">cuối scene</option>
+      </select>
+    </label>
+    <label>
+      Định dạng
+      <select id="format">
+        <option value="png">PNG (lossless)</option>
+        <option value="jpg">JPG</option>
+        <option value="webp">WebP</option>
+      </select>
+    </label>
+    <label class="check" title="Tạo folder '&lt;tên video&gt; – Scenes' để chứa ảnh">
+      <input id="new-folder" type="checkbox" checked> Tạo folder riêng
+    </label>
+    <label class="zoom" title="Kích thước ô preview">
+      Cỡ ô
+      <input id="zoom" type="range" min="110" max="360" step="10" value="180">
+    </label>
+  </section>
+
+  <section class="actions">
+    <button id="btn-detect" title="Detect lại với thiết lập hiện tại">Detect lại</button>
+    <button id="btn-import" class="primary" disabled>Import ảnh đã chọn</button>
+    <button id="btn-cancel" disabled>Huỷ</button>
+    <span id="status"></span>
+  </section>
+  <progress id="progress" max="1" value="0"></progress>
+
+  <main id="videos">
+    <p class="empty">Chọn một hoặc nhiều video trong Eagle — scene sẽ tự hiện ở đây.</p>
+  </main>
+
+  <div id="lightbox" hidden>
+    <img id="lb-img">
+    <div class="lb-bar">
+      <span id="lb-info"></span>
+      <span class="lb-hint">← → chuyển · Space chọn/bỏ · Esc đóng</span>
+      <button id="lb-toggle"></button>
+    </div>
+  </div>
+</body>
+</html>
