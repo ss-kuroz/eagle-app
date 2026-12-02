@@ -6,7 +6,8 @@
  *
  * Public:
  *   GET  /s/:id                 — trang xem (public/viewer.html + OG meta)
- *   GET  /api/view/:id          — manifest đã bỏ trường bí mật (401 nếu cần mật khẩu)
+ *   GET  /api/view/:id[?since=] — manifest đã bỏ trường bí mật (401 nếu cần mật khẩu,
+ *                                 204 nếu updatedAt === since)
  *   POST /api/view/:id/unlock   — { password } → cookie vs_<id>
  *   GET  /f/:id/<key>[?dl=1]    — file (Range, ETag; ?dl=1 = tải về với tên gốc)
  *
@@ -274,6 +275,9 @@ const handleView = async (req, env, parts) => {
 
   if (parts.length === 1 && req.method === "GET") {
     if (!(await isUnlocked(req, env, id, m))) return json({ locked: true, title: m.title, hasPassword: true }, 401);
+    // Viewer poll live: ?since=<updatedAt> chưa đổi → 204, khỏi gửi lại cả manifest.
+    const since = new URL(req.url).searchParams.get("since");
+    if (since && since === String(m.updatedAt)) return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
     return json(publicManifest(m));
   }
   return fail(404, "không có route này");

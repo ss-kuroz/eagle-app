@@ -178,7 +178,8 @@ const render = () => {
   renderTags(folderId);
   renderFolders(folderId);
   const list = currentItems(folderId);
-  const key = `${folderId}|${list.map((x) => x.id).join(",")}`;
+  // Key gồm cả thumb/file (có version) để live sync đổi ảnh thì lưới dựng lại.
+  const key = `${folderId}|${list.map((x) => `${x.id}:${x.name}:${x.thumb}:${x.file}`).join(",")}`;
   if (renderGrid.lastKey !== key) {
     renderGrid(list);
     renderGrid.lastKey = key;
@@ -353,15 +354,66 @@ const load = async () => {
     const body = await res.json().catch(() => ({}));
     return showError(body.error || `HTTP ${res.status}`);
   }
-  M = await res.json();
   $("#lock").hidden = true;
+  applyManifest(await res.json());
+  schedulePoll();
+};
+
+const applyManifest = (m) => {
+  const prev = M;
+  M = m;
   document.title = M.title;
   $("#title").textContent = M.title;
   $("#count").textContent = `${Object.keys(M.items).length} mục${M.updatedAt ? ` · cập nhật ${fmtDate(M.updatedAt)}` : ""}`;
+  folderById.clear();
   indexFolders(M.root);
-  restoreUi();
-  render();
+  if (!prev) {
+    restoreUi();
+    return render();
+  }
+  const stage = $("#lb-stage");
+  const sid = stage.dataset.id;
+  const media = (it) => (it ? `${it.thumb}|${it.file}|${it.preview}` : "");
+  if (sid && media(prev.items[sid]) !== media(M.items[sid])) delete stage.dataset.id;
+  const { f, i } = readHash();
+  if (i && !M.items[i]) {
+    closeLightbox(false);
+    writeHash({ f }, false);
+  } else render();
 };
+
+// ---------------------------------------------------------------- live sync
+
+// Plugin đồng bộ folder lên kho; trang tự hỏi lại khi tab đang mở (?since → 204 nếu chưa đổi).
+const LIVE_MS = 15000;
+let pollTimer;
+let polling = false;
+
+const schedulePoll = () => {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, LIVE_MS);
+};
+
+const poll = async () => {
+  if (!M || polling) return;
+  if (document.hidden) return schedulePoll();
+  polling = true;
+  try {
+    const res = await fetch(`/api/view/${encodeURIComponent(shareId)}?since=${encodeURIComponent(M.updatedAt ?? "")}`, {
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (res.status === 200) applyManifest(await res.json());
+    else if (res.status === 404 || res.status === 401) return location.reload(); // ngừng share / vừa đặt mật khẩu
+  } catch {
+    /* mạng / kho tạm lỗi → thử lại lượt sau */
+  } finally {
+    polling = false;
+  }
+  schedulePoll();
+};
+
+document.addEventListener("visibilitychange", () => !document.hidden && poll());
 
 // ---------------------------------------------------------------- UI prefs + events
 

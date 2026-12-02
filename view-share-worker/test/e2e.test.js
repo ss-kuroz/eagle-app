@@ -83,6 +83,9 @@ test("publish → view → update → password → delete", { skip: !BASE && "đ
   assert.equal(m.root.children[0].name, "Sub");
   assert.equal(m.items.ITEMB.thumb, null); // không có thumbnail → viewer dùng file
   assert.equal(m.items.ITEMA.color, "#1e3c5a");
+  // live poll: chưa đổi → 204
+  assert.equal((await fetch(`${BASE}/api/view/${id}?since=${m.updatedAt}`)).status, 204);
+  assert.equal((await fetch(`${BASE}/api/view/${id}?since=1`)).status, 200);
 
   // file + Range + download name + sandbox
   const big = m.items.ITEMD.file;
