@@ -542,6 +542,11 @@ $("#lb-stage").addEventListener("touchend", (e) => {
   touch = null;
 });
 
+// touch-action được đọc lúc touchstart: khi trang đang pinch-zoom thì bỏ pan-y để kéo ngang được.
+const syncPinch = () => $("#lb-stage").classList.toggle("pinched", (window.visualViewport?.scale ?? 1) > 1.01);
+window.visualViewport?.addEventListener("resize", syncPinch);
+$("#lb-stage").addEventListener("touchstart", syncPinch, { passive: true, capture: true });
+
 window.addEventListener("popstate", render);
 window.addEventListener("hashchange", render);
 
