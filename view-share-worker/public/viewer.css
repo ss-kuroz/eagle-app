@@ -233,7 +233,7 @@ main { padding: 10px max(10px, env(safe-area-inset-right)) 40px max(10px, env(sa
 /* lớp phủ màu theo status (đi kèm con dấu) */
 .cell[data-st="done"]::before, .cell[data-st="hold"]::before, .lb-stage[data-st="done"] .media::after, .lb-stage[data-st="hold"] .media::after {
   content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 1;
-  background: color-mix(in srgb, var(--st) 32%, transparent); mix-blend-mode: normal;
+  background: color-mix(in srgb, var(--st) 50%, transparent);
 }
 
 /* ---------- sync view */
