@@ -28,7 +28,8 @@ hoãn** (vàng). Hai status sau hiện con dấu và phủ một lớp màu tư�
 lightbox.
 
 - Đổi status: bấm chấm tròn ở góc ảnh trong lưới, hoặc dùng các nút ở cuối lightbox
-  (phím 1/2/3). Ô "Mọi status" lọc theo status và đếm số ảnh mỗi loại.
+  (phím 1/2/3). Hàng nút "Tất cả · Chưa làm · Đã làm · Tạm hoãn" dưới ô tìm kiếm lọc
+  theo status và đếm số ảnh mỗi loại (bấm lại nút đang chọn để bỏ lọc).
 - Lưu trong Durable Object `StatusRoom` (SQLite), một instance cho mỗi share, không
   nằm trong manifest nên live sync của plugin không ghi đè. Ngừng share rồi share lại
   folder thì có mã mới, nên status bắt đầu lại từ đầu.

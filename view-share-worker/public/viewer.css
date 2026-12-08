@@ -272,3 +272,20 @@ body.following header { box-shadow: inset 0 3px 0 var(--accent); }
 @keyframes req-in { from { transform: translateY(-8px); opacity: 0; } }
 .toast[data-kind="info"] { background: #1d2a3a; border-color: var(--accent); }
 .toast[data-kind="ok"] { background: #16301f; border-color: var(--st-done); }
+
+/* ---------- hàng nút lọc theo status */
+#stf { display: none; }
+.stbar { display: flex; gap: 6px; padding-top: 8px; overflow-x: auto; scrollbar-width: none; }
+.stbar button {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer; font-size: 13px;
+  border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 4px 12px; color: var(--text);
+}
+.stbar button[data-st]::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--st); }
+.stbar button span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.stbar button[aria-checked="true"] { border-color: var(--st, var(--accent)); background: color-mix(in srgb, var(--st, var(--accent)) 22%, var(--panel)); font-weight: 600; }
+.stbar button[aria-checked="true"] span { color: var(--text); }
+@media (max-width: 600px) {
+  .stbar { gap: 4px; }
+  .stbar button { padding: 4px 8px; font-size: 12px; gap: 4px; }
+  .stbar button[data-st]::before { width: 8px; height: 8px; }
+}

@@ -128,6 +128,12 @@ const currentItems = (folderId) => {
 };
 
 const renderStatusFilter = (counts, total) => {
+  // Hàng nút lọc (ô chọn #stf ẩn đi, vẫn giữ giá trị lọc cho prefs + Sync view).
+  for (const btn of $("#stbar").children) {
+    const v = btn.dataset.v;
+    btn.querySelector("span").textContent = v ? counts[v] : total;
+    btn.setAttribute("aria-checked", String(v === $("#stf").value));
+  }
   for (const o of $("#stf").options) o.textContent = o.value ? `${ST_LABEL[o.value]} (${counts[o.value]})` : `Mọi status (${total})`;
 };
 
@@ -988,6 +994,13 @@ for (const sel of ["#sort", "#deep", "#stf"]) $(sel).addEventListener("change", 
 $("#zoom").addEventListener("input", () => (applyZoom(), saveUi()));
 matchMedia("(max-width: 600px)").addEventListener("change", applyZoom);
 
+$("#stbar").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-v]");
+  if (!b) return;
+  // Bấm lại nút đang chọn → về "Tất cả".
+  $("#stf").value = $("#stf").value === b.dataset.v ? "" : b.dataset.v;
+  $("#stf").dispatchEvent(new Event("change"));
+});
 $("#tagbar").addEventListener("click", (e) => {
   const b = e.target.closest("[data-tag]");
   if (!b) return;

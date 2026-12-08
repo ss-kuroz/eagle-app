@@ -39,6 +39,12 @@
       </label>
       <input id="zoom" type="range" min="120" max="360" step="20" value="200" aria-label="Cỡ ảnh">
     </div>
+    <div id="stbar" class="stbar" role="radiogroup" aria-label="Lọc theo status">
+      <button data-v="" role="radio">Tất cả <span></span></button>
+      <button data-v="todo" data-st="todo" role="radio">Chưa làm <span></span></button>
+      <button data-v="done" data-st="done" role="radio">Đã làm <span></span></button>
+      <button data-v="hold" data-st="hold" role="radio">Tạm hoãn <span></span></button>
+    </div>
     <div id="tagbar" class="tags"></div>
   </header>
 
