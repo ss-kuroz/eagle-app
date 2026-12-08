@@ -625,7 +625,8 @@ const FOLLOW_KEY = `eagle-view-share.follow.${shareId}`;
 const clientId =
   sessionStorage.getItem(CID_KEY) ||
   (() => {
-    const v = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    // getRandomValues thay cho randomUUID (Safari < 15.4 không có).
+    const v = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
     sessionStorage.setItem(CID_KEY, v);
     return v;
   })();
