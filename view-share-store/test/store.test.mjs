@@ -6,15 +6,15 @@ import { mkdtempSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { webcrypto } from "node:crypto";
-import { createHandler, parseRange } from "../server.mjs";
+import { createHandler, createNotifier, parseRange } from "../server.mjs";
 import { createStore, hashPassword, verifyPassword } from "../lib/store.mjs";
 
 const TOKEN = "t".repeat(32);
 
-const withServer = async (fn) => {
+const withServer = async (fn, { notify } = {}) => {
   const root = mkdtempSync(join(tmpdir(), "vss-"));
   const store = createStore(root, { minFreeBytes: 0 });
-  const server = createServer(createHandler({ store, token: TOKEN }));
+  const server = createServer(createHandler({ store, token: TOKEN, notify }));
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const call = (method, path, { body, headers = {}, token = TOKEN } = {}) =>
@@ -109,4 +109,41 @@ test("auth, upload, range, manifest 409, prune, orphan, xoá", async () => {
     assert.equal((await (await call("DELETE", "/api/admin/shares/abcdef")).json()).deleted, 2);
     assert.equal((await (await call("GET", "/api/admin/shares")).json()).shares.length, 0);
   });
+});
+
+test("báo Worker khi manifest đổi / ngừng share", async () => {
+  const calls = [];
+  await withServer(
+    async ({ call }) => {
+      const r = await (await call("PUT", "/api/admin/shares/notify1/manifest", { body: JSON.stringify(manifest([])) })).json();
+      assert.deepEqual(calls, [["notify1", { updatedAt: r.updatedAt }]]);
+      await call("DELETE", "/api/admin/shares/notify1");
+      assert.deepEqual(calls[1], ["notify1", { deleted: true }]);
+      // manifest lỗi → không báo
+      await call("PUT", "/api/admin/shares/notify1/manifest", { body: "{}" });
+      assert.equal(calls.length, 2);
+    },
+    { notify: (id, info) => calls.push([id, info]) },
+  );
+});
+
+test("createNotifier: POST bearer tới /api/notify/:id, lỗi mạng không ném", async () => {
+  const got = [];
+  const srv = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      got.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(body) });
+      res.end("{}");
+    });
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  try {
+    await createNotifier(`http://127.0.0.1:${srv.address().port}/`, TOKEN)("ab cd", { updatedAt: 5 });
+    assert.deepEqual(got, [{ url: "/api/notify/ab%20cd", auth: `Bearer ${TOKEN}`, body: { updatedAt: 5 } }]);
+    await createNotifier("http://127.0.0.1:1", TOKEN, { timeoutMs: 500 })("x", {}); // không ném
+    createNotifier("", TOKEN)("x", {}); // không URL → bỏ qua
+  } finally {
+    srv.close();
+  }
 });

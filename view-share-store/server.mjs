@@ -16,7 +16,11 @@
  *       GET|HEAD /internal/file/:id/<key>         → Range/206/416, ETag/304, content-type theo đuôi
  *   - GET /health
  *
- * Env: TOKEN (bắt buộc, ≥ 24 ký tự), STORE_ROOT (/var/lib/eagle-view-share), PORT (8791),
+ * Báo realtime: ghi manifest / ngừng share xong thì POST <NOTIFY_URL>/api/notify/:id
+ *   { updatedAt } | { deleted: true } (Bearer TOKEN) để Worker đẩy cho viewer đang mở qua
+ *   WebSocket. Fire-and-forget, lỗi chỉ ghi log — viewer vẫn có vòng kiểm tra dự phòng.
+ *
+ * Env: TOKEN (bắt buộc, ≥ 24 ký tự), NOTIFY_URL (URL Worker; trống = không báo), STORE_ROOT (/var/lib/eagle-view-share), PORT (8791),
  *      HOSTS (danh sách bind, mặc định "127.0.0.1"; trên server thêm IP Tailscale),
  *      MIN_FREE_BYTES (5 GiB). Bind lỗi (vd. tailscale0 chưa lên) thì thử lại mỗi 10 s.
  */
@@ -109,7 +113,22 @@ const serveFile = async (store, req, res, id, key) => {
   stream.pipe(res);
 };
 
-export const createHandler = ({ store, token, log = false }) => async (req, res) => {
+/** notify(id, info) gọi Worker báo manifest đổi; không bao giờ ném lỗi. */
+export const createNotifier = (baseUrl, token, { timeoutMs = 5000 } = {}) => {
+  if (!baseUrl) return () => {};
+  const base = baseUrl.replace(/\/+$/, "");
+  return (id, info) =>
+    fetch(`${base}/api/notify/${encodeURIComponent(id)}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(info),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+      .then((r) => r.ok || console.error(`notify ${id}: HTTP ${r.status}`))
+      .catch((err) => console.error(`notify ${id}: ${err.message || err}`));
+};
+
+export const createHandler = ({ store, token, log = false, notify = () => {} }) => async (req, res) => {
   const url = new URL(req.url, "http://store");
   if (log && !url.pathname.startsWith("/internal/")) {
     // Log gọn các lệnh admin (không log /internal: Worker đọc rất nhiều; không bao giờ log token).
@@ -149,13 +168,21 @@ export const createHandler = ({ store, token, log = false }) => async (req, res)
       const m = await store.getManifest(id);
       return m ? json(res, 200, m) : json(res, 404, { error: "chưa có share này" });
     }
-    if (p.length === 2 && req.method === "DELETE") return json(res, 200, { ok: true, deleted: await store.remove(id) });
+    if (p.length === 2 && req.method === "DELETE") {
+      const deleted = await store.remove(id);
+      notify(id, { deleted: true });
+      return json(res, 200, { ok: true, deleted });
+    }
     if (p[2] === "files" && req.method === "PUT") {
       const len = req.headers["content-length"] != null ? Number(req.headers["content-length"]) : null;
       const r = await store.putFile(id, p.slice(3).join("/"), req, len);
       return json(res, 200, { ok: true, ...r });
     }
-    if (p[2] === "manifest" && p.length === 3 && req.method === "PUT") return json(res, 200, await store.putManifest(id, await readJson(req)));
+    if (p[2] === "manifest" && p.length === 3 && req.method === "PUT") {
+      const r = await store.putManifest(id, await readJson(req));
+      notify(id, { updatedAt: r.updatedAt });
+      return json(res, 200, r);
+    }
     if (p[2] === "prune" && p.length === 3 && req.method === "POST") return json(res, 200, { ok: true, deleted: await store.prune(id) });
     throw new HttpError(404, "không có route admin này");
   } catch (err) {
@@ -189,7 +216,8 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
   const store = createStore(process.env.STORE_ROOT || "/var/lib/eagle-view-share", {
     minFreeBytes: Number(process.env.MIN_FREE_BYTES || 5 * 1024 ** 3),
   });
-  const handler = createHandler({ store, token, log: process.env.ACCESS_LOG !== "0" });
+  const notify = createNotifier(process.env.NOTIFY_URL || "", token);
+  const handler = createHandler({ store, token, log: process.env.ACCESS_LOG !== "0", notify });
   const port = Number(process.env.PORT || 8791);
   const servers = (process.env.HOSTS || "127.0.0.1").split(",").map((h) => h.trim()).filter(Boolean).map((h) => listenWithRetry(handler, h, port));
   setInterval(() => store.cleanTmp().catch((e) => console.error(e)), 3600 * 1000).unref();

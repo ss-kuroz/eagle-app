@@ -63,8 +63,12 @@ kiếm và ảnh đang ở đầu màn hình khi cuộn.
 
 ## Cache & độ trễ
 
-- **Manifest**: cache trong isolate 2 s, rồi Cache API của colo 3 s. Đổi, ngừng share
-  hoặc đặt mật khẩu có hiệu lực sau tối đa ~5 s. Khi cache trúng, đọc manifest mất
+- **Manifest đổi** (plugin đồng bộ, ngừng share, đặt mật khẩu): kho gọi `/api/notify/<id>`,
+  Worker xoá cache manifest và đẩy `{ type: "manifest" }` qua WebSocket; viewer tải lại với
+  `?want=<updatedAt>` để bỏ qua cache cũ (thực đo local ~0,1 s). Viewer chỉ còn hỏi
+  `?since=` làm dự phòng: 5 phút khi đang nối realtime, 15 s khi mất kết nối.
+- **Manifest**: cache trong isolate 2 s, rồi Cache API của colo 3 s. Không có tin báo thì
+  đổi, ngừng share hoặc đặt mật khẩu có hiệu lực sau tối đa ~5 s. Khi cache trúng, đọc manifest mất
   ~0–30 ms; khi trượt thì phải hỏi kho qua VPC, ~120–340 ms.
 - **File** của share không mật khẩu được lưu trong `caches.default` theo URL chuẩn,
   immutable 1 năm (vì key có version). Request có Range mà cache trượt thì được chuyển

@@ -9,6 +9,8 @@
  *   fetch (Upgrade: websocket) — gửi ngay { type: "snapshot", statuses, sync }.
  *   RPC snapshot()             — { itemId: status } (chỉ item khác "todo")
  *   RPC set(item, status)      — ghi + broadcast { type: "set", item, status, at }
+ *   RPC manifestChanged(info)  — broadcast { type: "manifest", updatedAt } | { deleted: true };
+ *                                share bị ngừng thì xoá luôn status/sync (mã share không dùng lại)
  *
  * Sync view — client gửi JSON (mỗi tab một clientId ngẫu nhiên, giữ qua reload):
  *   hello { id, name }     định danh socket (gửi lại khi đổi tên)
@@ -131,6 +133,12 @@ export class StatusRoom extends DurableObject {
     else this.sql.exec("INSERT INTO status (item, st, at) VALUES (?, ?, ?) ON CONFLICT(item) DO UPDATE SET st = excluded.st, at = excluded.at", item, status, at);
     this.broadcast({ type: "set", item, status, at });
     return { item, status, at };
+  }
+
+  manifestChanged(info) {
+    this.broadcast({ type: "manifest", ...info });
+    if (info.deleted) for (const t of ["status", "kv", "req"]) this.sql.exec(`DELETE FROM ${t}`);
+    return { ok: true };
   }
 
   // ------------------------------------------------------------ websocket

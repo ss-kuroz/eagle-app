@@ -14,6 +14,11 @@
  *   POST /api/view/:id/status   — { item, status: "todo"|"done"|"hold" } → broadcast realtime
  *   GET  /api/view/:id/live     — WebSocket: snapshot + mọi lần đổi status (DO StatusRoom)
  *   Ai xem được share (đã mở khoá nếu có mật khẩu) thì đổi được status.
+ *   GET  /api/view/:id?since=&want=<updatedAt> — want: manifest cache cũ hơn thì đọc thẳng kho
+ *
+ * Kho gọi (Bearer ADMIN_TOKEN):
+ *   POST /api/notify/:id        — { updatedAt } | { deleted: true }: manifest vừa đổi → xoá cache
+ *                                 manifest + WebSocket { type: "manifest", … } cho viewer đang mở
  *
  * Cache: share không mật khẩu → Cache API (caches.default) theo URL chuẩn, immutable
  * (key có version). Mọi request vẫn đọc manifest trước (cache isolate + colo, ≤ 5 s) và
@@ -101,13 +106,16 @@ const manifestCache = new Map(); // id → { m, at }
 
 /**
  * Manifest: cache trong isolate, rồi Cache API của colo (dùng chung giữa các isolate),
- * cộng lại ≤ 5 s; hết hạn mới hỏi kho qua VPC (~120–340 ms).
+ * cộng lại ≤ 5 s; hết hạn mới hỏi kho qua VPC (~120–340 ms). fresh: bỏ qua cả hai cache
+ * (viewer vừa được báo manifest mới qua WebSocket, cache colo có thể còn bản cũ).
  */
-const loadManifest = async (env, id) => {
+const manifestKey = (id) => new Request(`https://manifest.internal/${encodeURIComponent(id)}`);
+
+const loadManifest = async (env, id, { fresh = false } = {}) => {
   const hit = manifestCache.get(id);
-  if (hit && Date.now() - hit.at < ISOLATE_TTL_MS) return hit.m;
-  const ckey = new Request(`https://manifest.internal/${encodeURIComponent(id)}`);
-  const cached = await caches.default.match(ckey).catch(() => null);
+  if (!fresh && hit && Date.now() - hit.at < ISOLATE_TTL_MS) return hit.m;
+  const ckey = manifestKey(id);
+  const cached = fresh ? null : await caches.default.match(ckey).catch(() => null);
   let m;
   if (cached) {
     m = cached.status === 404 ? null : await cached.json();
@@ -263,7 +271,9 @@ const serveViewer = async (req, env, id, url) => {
 const handleView = async (req, env, parts) => {
   const id = parts[0];
   if (!SHARE_ID_RE.test(id || "")) return fail(404, "share không tồn tại");
-  const m = await loadManifest(env, id);
+  let m = await loadManifest(env, id);
+  const want = Number(new URL(req.url).searchParams.get("want") || 0);
+  if (want && m && Number(m.updatedAt) < want) m = await loadManifest(env, id, { fresh: true });
   if (!m) return fail(404, "share không tồn tại");
 
   if (parts[1] === "unlock" && req.method === "POST") {
@@ -316,12 +326,31 @@ const handleView = async (req, env, parts) => {
   return fail(404, "không có route này");
 };
 
+/** Kho báo manifest đổi (plugin vừa đồng bộ / ngừng share) → đẩy realtime cho viewer. */
+const handleNotify = async (req, env, id) => {
+  const auth = (req.headers.get("authorization") || "").replace(/^Bearer /, "");
+  if (!env.ADMIN_TOKEN || !safeEqual(auth, env.ADMIN_TOKEN)) return fail(401, "sai token");
+  if (!SHARE_ID_RE.test(id || "")) return fail(404, "share không tồn tại");
+  let body = {};
+  try {
+    body = await req.json();
+  } catch {
+    /* body rỗng = chỉ báo "có đổi" */
+  }
+  manifestCache.delete(id);
+  await caches.default.delete(manifestKey(id)).catch(() => {});
+  const info = body?.deleted ? { deleted: true } : { updatedAt: Number(body?.updatedAt) || Date.now() };
+  await env.STATUS.get(env.STATUS.idFromName(id)).manifestChanged(info);
+  return json({ ok: true });
+};
+
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     try {
       if (parts[0] === "api" && parts[1] === "view") return await handleView(req, env, parts.slice(2));
+      if (parts[0] === "api" && parts[1] === "notify" && parts.length === 3 && req.method === "POST") return await handleNotify(req, env, parts[2]);
       if (parts[0] === "f" && parts.length >= 3 && (req.method === "GET" || req.method === "HEAD")) {
         return await serveFile(req, env, ctx, parts[1], parts.slice(2).join("/"), url);
       }

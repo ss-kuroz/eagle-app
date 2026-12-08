@@ -538,6 +538,7 @@ let ws = null;
 let wsRetry = 0;
 let wsTimer;
 let pingTimer;
+let wsEverOpen = false;
 const setLive = (on) => {
   $("#live").dataset.on = on ? "1" : "0";
   $("#live").title = on ? "Status cập nhật realtime" : "Mất kết nối realtime — đang nối lại…";
@@ -555,6 +556,10 @@ const connectLive = () => {
     sayHello();
     if (following) wsSend({ type: "follow", on: true });
     lastSent = "";
+    // Nối lại sau khi mất kết nối: có thể đã lỡ tin báo manifest → hỏi một lần.
+    if (wsEverOpen) poll();
+    else schedulePoll();
+    wsEverOpen = true;
   };
   sock.onmessage = (e) => {
     if (e.data === "pong") return;
@@ -571,6 +576,8 @@ const connectLive = () => {
       for (const cell of $("#grid").children) paintStatus(cell.dataset.id);
       paintLbStatus();
       onSync(msg.sync || {}, {});
+    } else if (msg.type === "manifest") {
+      onManifestNotice(msg);
     } else if (msg.type === "sync") {
       onSync(msg.sync || {}, msg);
     } else if (msg.type === "view") {
@@ -610,6 +617,7 @@ const connectLive = () => {
     if (ws !== sock) return;
     clearInterval(pingTimer);
     setLive(false);
+    schedulePoll(); // mất realtime → quay về hỏi 15 s
     wsTimer = setTimeout(connectLive, Math.min(30000, 1000 * 2 ** wsRetry++));
   };
 };
@@ -932,22 +940,27 @@ const applyManifest = (m) => {
 
 // ---------------------------------------------------------------- live sync
 
-// Plugin đồng bộ folder lên kho; trang tự hỏi lại khi tab đang mở (?since → 204 nếu chưa đổi).
-const LIVE_MS = 15000;
+// Plugin đồng bộ folder lên kho → kho báo Worker → WebSocket { type: "manifest" } → tải lại
+// manifest (?want=<updatedAt> để Worker bỏ qua cache cũ). Vòng hỏi ?since (204 nếu chưa đổi)
+// chỉ còn là dự phòng: 15 s khi mất realtime, 5 phút khi đang nối.
+const POLL_OFFLINE_MS = 15000;
+const POLL_ONLINE_MS = 300000;
 let pollTimer;
 let polling = false;
+let wantAt = 0; // updatedAt mới nhất được báo qua WebSocket mà chưa tải
 
 const schedulePoll = () => {
   clearTimeout(pollTimer);
-  pollTimer = setTimeout(poll, LIVE_MS);
+  pollTimer = setTimeout(poll, ws?.readyState === 1 ? POLL_ONLINE_MS : POLL_OFFLINE_MS);
 };
 
 const poll = async () => {
   if (!M || polling) return;
   if (document.hidden) return schedulePoll();
   polling = true;
+  const want = wantAt > Number(M.updatedAt || 0) ? wantAt : 0;
   try {
-    const res = await fetch(`/api/view/${encodeURIComponent(shareId)}?since=${encodeURIComponent(M.updatedAt ?? "")}`, {
+    const res = await fetch(`/api/view/${encodeURIComponent(shareId)}?since=${encodeURIComponent(M.updatedAt ?? "")}${want ? `&want=${want}` : ""}`, {
       credentials: "same-origin",
       cache: "no-store",
     });
@@ -958,7 +971,18 @@ const poll = async () => {
   } finally {
     polling = false;
   }
+  // Có báo mới trong lúc đang tải → tải tiếp ngay.
+  if (wantAt > Number(M.updatedAt || 0) && wantAt !== want) return poll();
   schedulePoll();
+};
+
+/** WebSocket báo manifest đổi. */
+const onManifestNotice = (msg) => {
+  if (msg.deleted) return location.reload(); // ngừng share → trang báo "không tồn tại"
+  const at = Number(msg.updatedAt) || 0;
+  if (!M || at <= Number(M.updatedAt || 0)) return;
+  wantAt = Math.max(wantAt, at);
+  poll();
 };
 
 document.addEventListener("visibilitychange", () => !document.hidden && poll());
