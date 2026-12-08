@@ -15,6 +15,7 @@
       <h1 id="title">Đang tải…</h1>
       <span id="count" class="muted"></span>
       <span id="live" class="live" title="Status cập nhật realtime"></span>
+      <button id="sync-btn" class="sync-btn" type="button" title="Cho mọi người xem theo view của một người">Sync view</button>
     </div>
     <nav id="crumbs" aria-label="Folder"></nav>
     <div class="row tools">
@@ -64,6 +65,7 @@
     <div class="lb-bar">
       <span id="lb-pos" class="muted"></span>
       <span id="lb-name" class="lb-name"></span>
+      <button id="lb-sync" class="lb-sync" type="button" hidden></button>
       <button id="lb-info" title="Thông tin (i)">ⓘ</button>
       <a id="lb-dl" title="Tải file gốc" download>⤓</a>
       <button id="lb-close" title="Đóng (Esc)">✕</button>
@@ -86,6 +88,8 @@
     <button data-st="done" role="menuitem">Đã làm</button>
     <button data-st="hold" role="menuitem">Tạm hoãn</button>
   </div>
+  <div id="sync-panel" class="sync-panel" hidden></div>
+  <div id="sync-reqs" class="sync-reqs" aria-live="assertive"></div>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

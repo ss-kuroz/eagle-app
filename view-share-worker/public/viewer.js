@@ -8,6 +8,10 @@
  * Status quay/chụp (Chưa làm / Đã làm / Tạm hoãn): WebSocket /api/view/<id>/live nhận
  * snapshot + mọi lần đổi từ thiết bị khác; đổi status = POST /api/view/<id>/status
  * (cập nhật ngay trên máy này, lỗi thì trả lại như cũ).
+ *
+ * Sync view (cùng WebSocket): người bấm "Sync view" đầu tiên làm chủ, gửi view của mình
+ * (folder, ảnh đang mở, bộ lọc, vị trí cuộn); người bấm sau theo view đó. Người theo xin
+ * làm chủ → chủ hiện tại đồng ý/từ chối realtime. Giao thức: src/status-room.js.
  */
 
 const IMG = new Set(["jpg", "jpeg", "jfif", "png", "gif", "webp", "avif", "bmp", "svg", "ico", "apng"]);
@@ -208,6 +212,7 @@ const render = () => {
   }
   if (i && M.items[i]) openLightbox(i);
   else closeLightbox(false);
+  sendView();
 };
 
 // ---------------------------------------------------------------- lightbox
@@ -237,11 +242,11 @@ const stageHtml = (it) => {
     // Thumbnail hiện ngay ở ĐÚNG kích thước cuối (kéo giãn nên mờ), file gốc tải xong thì
     // thay tại chỗ → chỉ đổi từ mờ sang rõ, khung ảnh không nhảy.
     const low = thumb && thumb !== fileUrl(it.file) ? "lowres" : "";
-    return `<img class="zoomable ${low}" ${dims} src="${thumb || fileUrl(it.file)}" data-full="${fileUrl(it.file)}" alt="${esc(it.name)}">`;
+    return `<div class="media"><img class="zoomable ${low}" ${dims} src="${thumb || fileUrl(it.file)}" data-full="${fileUrl(it.file)}" alt="${esc(it.name)}" draggable="false"></div>`;
   }
   if (k === "video" && (it.preview || it.file)) {
     // preview.mp4 (H.264) ưu tiên; file gốc chỉ dùng khi trình duyệt phát được.
-    return `<video controls playsinline autoplay loop preload="metadata" ${dims} ${thumb ? `poster="${thumb}"` : ""} src="${fileUrl(it.preview || it.file)}"></video>`;
+    return `<div class="media"><video controls playsinline autoplay loop preload="metadata" ${dims} ${thumb ? `poster="${thumb}"` : ""} src="${fileUrl(it.preview || it.file)}"></video></div>`;
   }
   if (it.file && k === "audio") {
     return `<div class="other">${thumb ? `<img src="${thumb}" alt="">` : ""}<audio controls autoplay src="${fileUrl(it.file)}"></audio></div>`;
@@ -249,15 +254,15 @@ const stageHtml = (it) => {
   const open = it.file
     ? `<a href="${fileUrl(it.file, k !== "pdf")}" ${k === "pdf" ? 'target="_blank" rel="noopener"' : ""}>${k === "pdf" ? "Mở PDF" : `Tải ${esc(it.ext.toUpperCase())} (${fmtSize(it.size)})`}</a>`
     : '<span>Share này chỉ có ảnh xem trước.</span>';
-  if (thumb && !it.file && k === "image") return `<img class="zoomable" ${dims} src="${thumb}" alt="${esc(it.name)}">`;
+  if (thumb && !it.file && k === "image") return `<div class="media"><img class="zoomable" ${dims} src="${thumb}" alt="${esc(it.name)}" draggable="false"></div>`;
   return `<div class="other">${thumb ? `<img src="${thumb}" alt="">` : `<b>${esc(it.ext.toUpperCase())}</b>`}${open}</div>`;
 };
 
 /**
  * Đặt kích thước hiển thị của ảnh/video lightbox theo tỉ lệ GỐC (data-w/h): luôn co hoặc
  * PHÓNG cho vừa khung (giữ tỉ lệ), kể cả file nhỏ hơn màn hình. Thumbnail và file gốc
- * dùng chung khung nên không bị nhảy. Zoom (chỉ ảnh): kích thước gốc, tối thiểu 2× khung
- * vừa màn hình để file nhỏ vẫn phóng to được.
+ * dùng chung khung nên không bị nhảy. Zoom/pan (chỉ ảnh) là transform trên khung .media
+ * (xem "hand tool" bên dưới), không đổi kích thước layout.
  */
 const fitImage = (el) => {
   const stage = $("#lb-stage");
@@ -265,16 +270,118 @@ const fitImage = (el) => {
   const h = Number(el.dataset.h) || el.naturalHeight || el.videoHeight;
   if (!w || !h) return;
   const fit = Math.min(stage.clientWidth / w, stage.clientHeight / h);
-  const zoomed = stage.classList.contains("zoomed") && el.tagName === "IMG";
-  const scale = zoomed ? Math.max(1, fit * 2) : fit;
-  el.style.width = `${Math.round(w * scale)}px`;
-  el.style.height = `${Math.round(h * scale)}px`;
+  el.style.width = `${Math.round(w * fit)}px`;
+  el.style.height = `${Math.round(h * fit)}px`;
 };
 
 const refit = () => {
   const el = $("#lb-stage img.zoomable, #lb-stage video");
-  if (el && !$("#lb").hidden) fitImage(el);
+  if (el && !$("#lb").hidden) {
+    pzReset();
+    fitImage(el);
+  }
 };
+
+// ---------------------------------------------------------------- hand tool (zoom/pan ảnh)
+// Ảnh vừa khung là k = 1. Bấm/chạm: phóng tới kích thước gốc (≥ 2×) quanh điểm bấm, bấm lần
+// nữa về vừa khung. Kéo (chuột hoặc một ngón khi đang phóng) di chuyển tự do; lăn chuột,
+// chụm hai ngón để zoom. Tâm ảnh luôn nằm trong khung để không kéo mất ảnh.
+const pz = { k: 1, x: 0, y: 0 };
+const pzEl = () => $("#lb-stage img.zoomable")?.parentElement;
+const pzApply = () => {
+  const el = pzEl();
+  const stage = $("#lb-stage");
+  stage.classList.toggle("zoomed", pz.k > 1.001);
+  if (el) el.style.transform = pz.k > 1.001 || pz.x || pz.y ? `translate(${pz.x}px, ${pz.y}px) scale(${pz.k})` : "";
+};
+const pzReset = () => {
+  pz.k = 1;
+  pz.x = 0;
+  pz.y = 0;
+  pzApply();
+};
+const pzMax = (img) => Math.max(4, ((Number(img.dataset.w) || img.naturalWidth) / img.clientWidth) * 2);
+/** Zoom tới k, giữ nguyên điểm màn hình (cx, cy); dx/dy = kéo thêm. */
+const pzZoomAt = (k, cx, cy, dx = 0, dy = 0) => {
+  const el = pzEl();
+  if (!el) return;
+  const img = el.firstElementChild;
+  k = Math.min(Math.max(k, 1), pzMax(img));
+  const r = el.getBoundingClientRect();
+  const L = r.left - pz.x; // vị trí layout (transform-origin 0 0)
+  const T = r.top - pz.y;
+  const u = (cx - L - pz.x) / pz.k;
+  const v = (cy - T - pz.y) / pz.k;
+  pz.x = cx - L - k * u + dx;
+  pz.y = cy - T - k * v + dy;
+  pz.k = k;
+  if (k <= 1.001) {
+    pz.k = 1;
+    pz.x = 0;
+    pz.y = 0;
+  } else {
+    const S = $("#lb-stage").getBoundingClientRect();
+    const W = img.clientWidth * k;
+    const H = img.clientHeight * k;
+    pz.x = Math.min(Math.max(pz.x, S.left - L - W / 2), S.right - L - W / 2);
+    pz.y = Math.min(Math.max(pz.y, S.top - T - H / 2), S.bottom - T - H / 2);
+  }
+  pzApply();
+};
+
+const ptrs = new Map();
+let gesture = null; // { k, x, y, d, mx, my } lúc bắt đầu
+let dragged = false;
+const gStart = () => {
+  const ps = [...ptrs.values()];
+  const mx = ps.reduce((a, p) => a + p.x, 0) / ps.length;
+  const my = ps.reduce((a, p) => a + p.y, 0) / ps.length;
+  const d = ps.length > 1 ? Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y) : 0;
+  gesture = { k: pz.k, mx, my, d, lx: mx, ly: my };
+};
+$("#lb-stage").addEventListener("pointerdown", (e) => {
+  if (!e.target.closest("img.zoomable") || (e.pointerType === "mouse" && e.button !== 0)) return;
+  e.preventDefault();
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  e.target.setPointerCapture?.(e.pointerId);
+  if (ptrs.size === 1) dragged = false;
+  gStart();
+});
+$("#lb-stage").addEventListener("pointermove", (e) => {
+  if (!ptrs.has(e.pointerId) || !gesture) return;
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const ps = [...ptrs.values()];
+  const mx = ps.reduce((a, p) => a + p.x, 0) / ps.length;
+  const my = ps.reduce((a, p) => a + p.y, 0) / ps.length;
+  if (Math.hypot(mx - gesture.mx, my - gesture.my) > 5) dragged = true;
+  if (ps.length > 1) {
+    dragged = true;
+    const d = Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y);
+    pzZoomAt(gesture.k * (d / (gesture.d || d)), mx, my, mx - gesture.lx, my - gesture.ly);
+  } else if (pz.k > 1.001) {
+    $("#lb-stage").classList.add("panning");
+    pzZoomAt(pz.k, mx, my, mx - gesture.lx, my - gesture.ly);
+  }
+  gesture.lx = mx;
+  gesture.ly = my;
+});
+const pEnd = (e) => {
+  if (!ptrs.delete(e.pointerId)) return;
+  $("#lb-stage").classList.remove("panning");
+  if (ptrs.size) gStart();
+  else gesture = null;
+};
+$("#lb-stage").addEventListener("pointerup", pEnd);
+$("#lb-stage").addEventListener("pointercancel", pEnd);
+$("#lb-stage").addEventListener(
+  "wheel",
+  (e) => {
+    if (!pzEl()) return;
+    e.preventDefault();
+    pzZoomAt(pz.k * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), e.clientX, e.clientY);
+  },
+  { passive: false },
+);
 window.addEventListener("resize", refit);
 
 const openLightbox = (id) => {
@@ -289,8 +396,8 @@ const openLightbox = (id) => {
   }
   if (stage.dataset.id !== id) {
     stage.dataset.id = id;
-    stage.classList.remove("zoomed");
     stage.innerHTML = stageHtml(it);
+    pzReset();
     // Codec trình duyệt không hỗ trợ → hiện ảnh + nút tải thay cho khung video đen.
     stage.querySelector("video")?.addEventListener("error", () => {
       if (stage.dataset.id !== id) return;
@@ -366,6 +473,7 @@ const paintLbStatus = () => {
   const stamp = $("#lb-stamp");
   stamp.hidden = st === "todo";
   stamp.dataset.st = st;
+  $("#lb-stage").dataset.st = st; // lớp phủ màu trên ảnh
   stamp.textContent = ST_LABEL[st];
 };
 
@@ -386,9 +494,10 @@ const applyStatus = (id, st) => {
 };
 
 let toastTimer;
-const toast = (msg) => {
+const toast = (msg, kind = "err") => {
   const t = $("#toast");
   t.textContent = msg;
+  t.dataset.kind = kind;
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), 3500);
@@ -437,6 +546,9 @@ const connectLive = () => {
     setLive(true);
     clearInterval(pingTimer);
     pingTimer = setInterval(() => sock.readyState === 1 && sock.send("ping"), 25000);
+    sayHello();
+    if (following) wsSend({ type: "follow", on: true });
+    lastSent = "";
   };
   sock.onmessage = (e) => {
     if (e.data === "pong") return;
@@ -452,6 +564,36 @@ const connectLive = () => {
       render();
       for (const cell of $("#grid").children) paintStatus(cell.dataset.id);
       paintLbStatus();
+      onSync(msg.sync || {}, {});
+    } else if (msg.type === "sync") {
+      onSync(msg.sync || {}, msg);
+    } else if (msg.type === "view") {
+      if (following && !amLeader()) applyView(msg.view);
+    } else if (msg.type === "request") {
+      if (amLeader()) showRequest(msg.reqId, msg.from, msg.ttl);
+    } else if (msg.type === "requestClosed") {
+      $(`#sync-reqs [data-req="${CSS.escape(String(msg.reqId))}"]`)?.remove();
+    } else if (msg.type === "requestSent") {
+      clearTimeout(pendingReq?.timer);
+      pendingReq = {
+        reqId: msg.reqId,
+        timer: setTimeout(() => {
+          pendingReq = null;
+          paintSync();
+          toast(`${msg.to} chưa phản hồi lời xin làm chủ.`, "info");
+        }, msg.ttl || 60000),
+      };
+      toast(`Đã gửi lời xin làm chủ tới ${msg.to}, chờ duyệt…`, "info");
+      paintSync();
+    } else if (msg.type === "answer") {
+      if (pendingReq?.reqId === msg.reqId) {
+        clearTimeout(pendingReq.timer);
+        pendingReq = null;
+      }
+      toast(msg.ok ? `${msg.by} đã đồng ý — bạn đang làm chủ sync view.` : msg.reason || `${msg.by} đã từ chối lời xin làm chủ.`, msg.ok ? "ok" : "info");
+      paintSync();
+    } else if (msg.type === "error") {
+      toast(msg.message);
     } else if (msg.type === "set" && stOf(msg.item) !== msg.status) {
       applyStatus(msg.item, msg.status);
       render();
@@ -467,6 +609,237 @@ const connectLive = () => {
 };
 // Điện thoại tắt màn hình thường cắt socket → mở lại tab là nối ngay, nhận snapshot mới.
 document.addEventListener("visibilitychange", () => !document.hidden && connectLive());
+
+// ---------------------------------------------------------------- sync view
+
+const CID_KEY = "eagle-view-share.cid";
+const NAME_KEY = "eagle-view-share.name";
+const FOLLOW_KEY = `eagle-view-share.follow.${shareId}`;
+// Mỗi tab một id (giữ qua reload để chủ reload không mất quyền).
+const clientId =
+  sessionStorage.getItem(CID_KEY) ||
+  (() => {
+    const v = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    sessionStorage.setItem(CID_KEY, v);
+    return v;
+  })();
+let myName = localStorage.getItem(NAME_KEY) || "";
+let sync = { leader: null, online: false, followers: 0, view: null };
+let following = sessionStorage.getItem(FOLLOW_KEY) === "1";
+let pendingReq = null;
+let lastSent = "";
+let sendTimer;
+
+const amLeader = () => sync.leader?.id === clientId;
+const wsSend = (o) => ws?.readyState === 1 && ws.send(JSON.stringify(o));
+const sayHello = () => wsSend({ type: "hello", id: clientId, name: myName || `Khách ${clientId.slice(0, 4)}` });
+const setFollowing = (on) => {
+  following = on;
+  sessionStorage.setItem(FOLLOW_KEY, on ? "1" : "0");
+};
+const askName = () => {
+  const n = prompt("Tên của bạn (người khác thấy tên này khi sync view):", myName || "");
+  if (!n || !n.trim()) return false;
+  myName = n.trim().slice(0, 40);
+  localStorage.setItem(NAME_KEY, myName);
+  sayHello();
+  return true;
+};
+const ensureName = () => Boolean(myName) || askName();
+
+/** Ảnh đầu tiên còn thấy dưới header — người theo cuộn tới đúng ảnh đó. */
+const topCell = () => {
+  if (scrollY < 8) return null;
+  const hh = $("#top").getBoundingClientRect().bottom;
+  for (const c of $("#grid").children) if (c.getBoundingClientRect().bottom > hh + 4) return c.dataset.id;
+  return null;
+};
+const currentView = () => {
+  const { f, i } = readHash();
+  return {
+    f,
+    i: i || null,
+    sort: $("#sort").value,
+    deep: $("#deep").checked,
+    stf: $("#stf").value,
+    q: $("#search").value,
+    tags: [...activeTags],
+    top: i ? null : topCell(),
+  };
+};
+const sendView = (now = false) => {
+  if (!M || !amLeader()) return;
+  clearTimeout(sendTimer);
+  sendTimer = setTimeout(
+    () => {
+      const v = JSON.stringify(currentView());
+      if (v === lastSent) return;
+      lastSent = v;
+      wsSend({ type: "view", view: JSON.parse(v) });
+    },
+    now ? 0 : 150,
+  );
+};
+window.addEventListener("scroll", () => sendView(), { passive: true });
+
+const applyView = (v) => {
+  if (!M || !v) return;
+  if (SORTS[v.sort]) $("#sort").value = v.sort;
+  $("#deep").checked = Boolean(v.deep);
+  $("#stf").value = ST_LABEL[v.stf] ? v.stf : "";
+  $("#search").value = v.q || "";
+  activeTags.clear();
+  for (const t of v.tags || []) activeTags.add(t);
+  const f = v.f && folderById.has(v.f) ? v.f : M.root.id;
+  const i = v.i && M.items[v.i] ? v.i : null;
+  const cur = readHash();
+  if (cur.f !== f || (cur.i || null) !== i) {
+    lbPushed = false;
+    writeHash({ f, i }, false);
+  } else render();
+  if (!i) {
+    requestAnimationFrame(() => {
+      const c = v.top && $(`#grid .cell[data-id="${CSS.escape(v.top)}"]`);
+      scrollTo({ top: c ? c.getBoundingClientRect().top + scrollY - $("#top").offsetHeight - 6 : 0 });
+    });
+  }
+};
+
+const onSync = (s, extra) => {
+  const was = sync;
+  sync = { leader: s.leader || null, online: Boolean(s.online), followers: s.followers || 0, view: s.view || null };
+  // Chủ cũ vừa chuyển quyền → tự theo chủ mới (server cũng đã đặt follow).
+  if (extra.handover && was.leader?.id === clientId) setFollowing(true);
+  if (!sync.leader || amLeader()) setFollowing(false);
+  if (amLeader() && was.leader?.id !== clientId) {
+    lastSent = "";
+    sendView(true);
+  }
+  if (!amLeader()) for (const el of [...$("#sync-reqs").children]) el.remove();
+  if (extra.ended && was.leader) toast(extra.ended, "info");
+  else if (extra.handover && !amLeader() && was.leader?.id !== clientId) toast(`${extra.handover.from} đã chuyển quyền chủ cho ${extra.handover.to}.`, "info");
+  if (following && sync.view && was.leader?.id !== sync.leader?.id) applyView(sync.view);
+  paintSync();
+};
+
+const startFollow = () => {
+  setFollowing(true);
+  wsSend({ type: "follow", on: true });
+  if (sync.view) applyView(sync.view);
+  paintSync();
+};
+const stopFollow = () => {
+  setFollowing(false);
+  wsSend({ type: "follow", on: false });
+  paintSync();
+};
+
+const paintSync = () => {
+  const btn = $("#sync-btn");
+  const L = sync.leader;
+  let mode = "";
+  let label = "Sync view";
+  let short = "";
+  if (L && amLeader()) {
+    mode = "lead";
+    label = `Đang dẫn view · ${sync.followers} người theo`;
+    short = `Dẫn · ${sync.followers}`;
+  } else if (L && following) {
+    mode = "follow";
+    label = `Đang theo ${L.name}${sync.online ? "" : " (mất kết nối)"}`;
+    short = `Theo ${L.name}`;
+  } else if (L) {
+    mode = "avail";
+    label = `Sync view · ${L.name} đang dẫn`;
+  }
+  btn.textContent = label;
+  btn.dataset.mode = mode;
+  $("#lb-sync").hidden = !short;
+  $("#lb-sync").textContent = short;
+  $("#lb-sync").dataset.mode = mode;
+  document.body.classList.toggle("following", mode === "follow");
+  if (!$("#sync-panel").hidden) renderPanel();
+};
+
+const renderPanel = () => {
+  const L = sync.leader;
+  const panel = $("#sync-panel");
+  let html;
+  if (L && amLeader()) {
+    html = `<p>Bạn đang dẫn view. <b>${sync.followers}</b> người đang theo.</p>
+      <button data-act="release" class="danger">Dừng sync</button>`;
+  } else if (L && following) {
+    html = `<p>Đang theo view của <b>${esc(L.name)}</b>${sync.online ? "" : " — đang mất kết nối"}.</p>
+      ${pendingReq ? `<p class="muted">Đang chờ ${esc(L.name)} duyệt lời xin làm chủ…</p>` : '<button data-act="request">Xin làm chủ</button>'}
+      <button data-act="unfollow">Thôi theo</button>`;
+  } else if (L) {
+    html = `<p><b>${esc(L.name)}</b> đang dẫn view.</p><button data-act="follow">Theo view</button>
+      ${pendingReq ? "" : '<button data-act="request">Xin làm chủ</button>'}`;
+  } else {
+    html = `<p>Chưa ai dẫn view.</p><button data-act="lead">Làm chủ sync view</button>`;
+  }
+  panel.innerHTML = `${html}<button data-act="name" class="link">Tên: ${esc(myName || "chưa đặt")} — đổi</button>`;
+};
+
+const openPanel = (anchor) => {
+  const panel = $("#sync-panel");
+  renderPanel();
+  panel.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  const w = panel.offsetWidth;
+  panel.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
+  panel.style.top = `${r.bottom + 6}px`;
+};
+const closePanel = () => ($("#sync-panel").hidden = true);
+
+const onSyncButton = (e) => {
+  const btn = e.currentTarget;
+  if (!$("#sync-panel").hidden) return closePanel();
+  if (!sync.leader) {
+    // Người bấm đầu tiên làm chủ.
+    if (ensureName()) wsSend({ type: "lead" });
+    return;
+  }
+  if (!amLeader() && !following) return startFollow(); // có chủ rồi → bấm là theo
+  openPanel(btn);
+};
+$("#sync-btn").addEventListener("click", onSyncButton);
+$("#lb-sync").addEventListener("click", onSyncButton);
+$("#sync-panel").addEventListener("click", (e) => {
+  const act = e.target.closest("[data-act]")?.dataset.act;
+  if (!act) return;
+  if (act === "name") return askName() && renderPanel();
+  closePanel();
+  if (act === "release") wsSend({ type: "release" });
+  else if (act === "unfollow") stopFollow();
+  else if (act === "follow") startFollow();
+  else if (act === "lead") ensureName() && wsSend({ type: "lead" });
+  else if (act === "request" && ensureName()) wsSend({ type: "request" });
+});
+document.addEventListener("pointerdown", (e) => {
+  const panel = $("#sync-panel");
+  if (!panel.hidden && !panel.contains(e.target) && !e.target.closest("#sync-btn, #lb-sync")) closePanel();
+});
+
+/** Thẻ xin làm chủ trên máy chủ (nổi trên cả lightbox), tự gỡ khi hết hạn. */
+const showRequest = (reqId, from, ttl = 60000) => {
+  if ($(`#sync-reqs [data-req="${CSS.escape(reqId)}"]`)) return;
+  const el = document.createElement("div");
+  el.className = "sync-req";
+  el.dataset.req = reqId;
+  el.innerHTML = `<div><b>${esc(from.name)}</b> xin làm chủ sync view</div>
+    <div class="row"><button data-ok="1">Đồng ý</button><button data-ok="0">Từ chối</button></div>`;
+  $("#sync-reqs").append(el);
+  navigator.vibrate?.(120);
+  setTimeout(() => el.remove(), ttl);
+};
+$("#sync-reqs").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-ok]");
+  if (!b) return;
+  const el = b.closest(".sync-req");
+  wsSend({ type: "answer", reqId: el.dataset.req, ok: b.dataset.ok === "1" });
+  el.remove();
+});
 
 const menu = $("#st-menu");
 let menuFor = null;
@@ -675,19 +1048,11 @@ $("#lb-stage").addEventListener("click", (e) => {
     if (e.target === $("#lb-stage")) closeLightbox();
     return;
   }
-  const stage = $("#lb-stage");
-  const zoom = !stage.classList.contains("zoomed");
-  // Giữ điểm vừa bấm ở giữa màn hình.
-  const fx = e.offsetX / img.clientWidth;
-  const fy = e.offsetY / img.clientHeight;
-  stage.classList.toggle("zoomed", zoom);
-  fitImage(img);
-  if (zoom) {
-    requestAnimationFrame(() => {
-      stage.scrollLeft = fx * img.clientWidth - stage.clientWidth / 2;
-      stage.scrollTop = fy * img.clientHeight - stage.clientHeight / 2;
-    });
-  }
+  if (dragged) return (dragged = false); // vừa kéo/chụm, không phải bấm
+  if (pz.k > 1.001) return pzReset();
+  // Phóng tới kích thước gốc (tối thiểu 2×) quanh điểm bấm.
+  const natural = (Number(img.dataset.w) || img.naturalWidth) / img.clientWidth;
+  pzZoomAt(Math.max(2, natural), e.clientX, e.clientY);
 });
 
 document.addEventListener("keydown", (e) => {

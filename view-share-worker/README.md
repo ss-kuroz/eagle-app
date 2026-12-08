@@ -24,7 +24,8 @@ Người xem ──▶ Worker eagle-view-share ──VPC service eagle-view-shar
 ## Status quay/chụp
 
 Mỗi ảnh có một status: **Chưa làm** (xám, mặc định), **Đã làm** (xanh lá) và **Tạm
-hoãn** (vàng). Hai status sau hiện con dấu trên ảnh ở lưới và trong lightbox.
+hoãn** (vàng). Hai status sau hiện con dấu và phủ một lớp màu tương ứng lên ảnh, ở lưới lẫn
+lightbox.
 
 - Đổi status: bấm chấm tròn ở góc ảnh trong lưới, hoặc dùng các nút ở cuối lightbox
   (phím 1/2/3). Ô "Mọi status" lọc theo status và đếm số ảnh mỗi loại.
@@ -36,6 +37,28 @@ hoãn** (vàng). Hai status sau hiện con dấu trên ảnh ở lưới và tro
   là đang nối realtime; mất mạng thì tự nối lại và nhận snapshot mới.
 - Ai mở được share (đã nhập mật khẩu nếu có) thì đổi được status. Muốn giới hạn người
   sửa thì đặt mật khẩu cho share.
+
+## Xem ảnh to (hand tool)
+
+Bấm hoặc chạm vào ảnh để phóng tới kích thước gốc (tối thiểu 2×) quanh điểm bấm; bấm
+lần nữa để về vừa khung. Khi đang phóng, kéo chuột hoặc một ngón để di chuyển tự do; lăn
+chuột hoặc chụm hai ngón để zoom. Tâm ảnh luôn nằm trong khung nên không kéo mất ảnh.
+
+## Sync view
+
+Cho mọi người xem theo view của một người (chủ): folder, ảnh đang mở, bộ lọc/sắp xếp/tìm
+kiếm và ảnh đang ở đầu màn hình khi cuộn.
+
+- Người bấm **Sync view** đầu tiên làm chủ (lần đầu hỏi tên để người khác nhận ra). Người
+  bấm sau sẽ theo view của chủ. Người theo vẫn tự xem được, nhưng chủ đổi view là bị kéo
+  theo; bấm nút sync → **Thôi theo** để xem riêng.
+- **Xin làm chủ**: chủ hiện tại nhận thẻ thông báo realtime (nổi cả trên lightbox) để
+  **Đồng ý** hoặc **Từ chối**; thẻ hết hạn sau 60 s. Đồng ý thì chủ cũ tự chuyển sang theo
+  chủ mới.
+- Chủ reload hay mất mạng được giữ quyền 20 s; quá hạn thì sync kết thúc. Chủ bấm
+  **Dừng sync** cũng kết thúc cho mọi người.
+- Chạy trên cùng WebSocket và Durable Object `StatusRoom` với status; giao thức ghi ở đầu
+  `src/status-room.js`.
 
 ## Cache & độ trễ
 
