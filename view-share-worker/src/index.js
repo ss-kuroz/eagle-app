@@ -27,7 +27,7 @@
  */
 
 const SHARE_ID_RE = /^[A-Za-z0-9_-]{6,40}$/;
-const FILE_KEY_RE = /^i\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_.-]{1,64}\/(thumb|file|preview)\.[a-z0-9]{1,10}$/;
+const FILE_KEY_RE = /^i\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_.-]{1,64}\/(thumb|file|preview|display)(-[a-z0-9]{1,8})?\.[a-z0-9]{1,10}$/;
 const STORE_ORIGIN = "http://127.0.0.1:8791";
 // Manifest: isolate 2 s + Cache API colo 3 s → đổi/ngừng share có hiệu lực sau ≤ 5 s.
 const ISOLATE_TTL_MS = 2000;
@@ -128,7 +128,7 @@ const loadManifest = async (env, id, { fresh = false } = {}) => {
 
 const referencedKeys = (m) => {
   const keys = new Set();
-  for (const it of Object.values(m.items || {})) for (const k of [it.thumb, it.file, it.preview]) if (k) keys.add(k);
+  for (const it of Object.values(m.items || {})) for (const k of [it.thumb, it.file, it.display, it.preview]) if (k) keys.add(k);
   return keys;
 };
 

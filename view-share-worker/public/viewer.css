@@ -356,3 +356,8 @@ body.following header { box-shadow: inset 0 3px 0 var(--accent); }
 .name-gate input { font-size: 16px; text-align: center; }
 .lock button.ghost { background: transparent; border: 1px solid var(--line); color: var(--text); }
 .lock button:disabled { opacity: .6; }
+.lb-bar .lb-orig {
+  width: auto; height: auto; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600;
+  border: 1px solid var(--line); color: var(--muted);
+}
+.lb-bar .lb-orig[data-on="1"] { border-color: #ffd75e; color: #ffd75e; }

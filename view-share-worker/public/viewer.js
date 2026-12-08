@@ -243,19 +243,31 @@ const metaHtml = (it) => {
   return `<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}${tags}</dl>`;
 };
 
+// Xem bản nhẹ (WebP / preview.mp4 do plugin nén) hay chất lượng gốc — nhớ theo trình duyệt.
+// Tải về (nút ⤓) luôn là file gốc.
+const ORIG_KEY = "eagle-view-share.original";
+const wantOriginal = () => localStorage.getItem(ORIG_KEY) === "1";
+/** Item có cả bản nhẹ lẫn file gốc → cho chọn. */
+const hasLight = (it) => Boolean(it.file && (kindOf(it) === "video" ? it.preview : it.display));
+const viewKey = (it) => {
+  if (kindOf(it) === "video") return wantOriginal() && it.file ? it.file : it.preview || it.file;
+  return wantOriginal() && it.file ? it.file : it.display || it.file;
+};
+
 const stageHtml = (it) => {
   const k = kindOf(it);
   const thumb = it.thumb ? fileUrl(it.thumb) : null;
   const dims = it.w && it.h ? `data-w="${it.w}" data-h="${it.h}"` : "";
-  if (it.file && k === "image") {
-    // Thumbnail hiện ngay ở ĐÚNG kích thước cuối (kéo giãn nên mờ), file gốc tải xong thì
+  if ((it.file || it.display) && k === "image") {
+    // Thumbnail hiện ngay ở ĐÚNG kích thước cuối (kéo giãn nên mờ), bản xem tải xong thì
     // thay tại chỗ → chỉ đổi từ mờ sang rõ, khung ảnh không nhảy.
-    const low = thumb && thumb !== fileUrl(it.file) ? "lowres" : "";
-    return `<div class="media"><img class="zoomable ${low}" ${dims} src="${thumb || fileUrl(it.file)}" data-full="${fileUrl(it.file)}" alt="${esc(it.name)}" draggable="false"></div>`;
+    const full = fileUrl(viewKey(it));
+    const low = thumb && thumb !== full ? "lowres" : "";
+    return `<div class="media"><img class="zoomable ${low}" ${dims} src="${thumb || full}" data-full="${full}" alt="${esc(it.name)}" draggable="false"></div>`;
   }
   if (k === "video" && (it.preview || it.file)) {
-    // preview.mp4 (H.264) ưu tiên; file gốc chỉ dùng khi trình duyệt phát được.
-    return `<div class="media"><video controls playsinline autoplay loop preload="metadata" ${dims} ${thumb ? `poster="${thumb}"` : ""} src="${fileUrl(it.preview || it.file)}"></video></div>`;
+    // preview.mp4 (H.264, nhẹ) mặc định; file gốc khi chọn "Gốc" (nếu trình duyệt phát được).
+    return `<div class="media"><video controls playsinline autoplay loop preload="metadata" ${dims} ${thumb ? `poster="${thumb}"` : ""} src="${fileUrl(viewKey(it))}"></video></div>`;
   }
   if (it.file && k === "audio") {
     return `<div class="other">${thumb ? `<img src="${thumb}" alt="">` : ""}<audio controls autoplay src="${fileUrl(it.file)}"></audio></div>`;
@@ -440,7 +452,8 @@ const openLightbox = (id) => {
   $("#lb-pos").textContent = idx >= 0 ? `${idx + 1}/${view.length}` : "";
   const dl = $("#lb-dl");
   dl.hidden = !it.file;
-  if (it.file) dl.href = fileUrl(it.file, true);
+  if (it.file) dl.href = fileUrl(it.file, true); // luôn là file gốc
+  paintOrigBtn(it);
   $("#lb-meta").innerHTML = metaHtml(it);
   paintLbStatus();
   paintLbNote();
@@ -451,6 +464,26 @@ const openLightbox = (id) => {
     const nx = n && M.items[n];
     if (nx?.thumb) new Image().src = fileUrl(nx.thumb);
   }
+};
+
+const paintOrigBtn = (it) => {
+  const b = $("#lb-orig");
+  b.hidden = !hasLight(it);
+  if (b.hidden) return;
+  const orig = wantOriginal();
+  b.textContent = orig ? "Gốc" : "Nhẹ";
+  b.dataset.on = orig ? "1" : "0";
+  b.title = orig
+    ? "Đang xem chất lượng gốc — bấm để xem bản nhẹ (O)"
+    : `Đang xem bản nhẹ — bấm để xem chất lượng gốc${it.size ? ` (${fmtSize(it.size)})` : ""} (O)`;
+};
+
+const toggleOriginal = () => {
+  const id = $("#lb-stage").dataset.id;
+  if (!id || !hasLight({ id, ...M.items[id] })) return;
+  localStorage.setItem(ORIG_KEY, wantOriginal() ? "0" : "1");
+  delete $("#lb-stage").dataset.id; // dựng lại khung xem với nguồn mới
+  openLightbox(id);
 };
 
 const closeLightbox = (updateHash = true) => {
@@ -763,6 +796,7 @@ const onEditors = (item, list) => {
 };
 
 $("#lb-note-view").addEventListener("click", openNoteEditor);
+$("#lb-orig").addEventListener("click", toggleOriginal);
 $("#lb-note-cancel").addEventListener("click", closeNoteEditor);
 $("#lb-note-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -1297,7 +1331,7 @@ const applyManifest = (m) => {
   }
   const stage = $("#lb-stage");
   const sid = stage.dataset.id;
-  const media = (it) => (it ? `${it.thumb}|${it.file}|${it.preview}` : "");
+  const media = (it) => (it ? `${it.thumb}|${it.file}|${it.display}|${it.preview}` : "");
   if (sid && media(prev.items[sid]) !== media(M.items[sid])) delete stage.dataset.id;
   const { f, i } = readHash();
   if (i && !M.items[i]) {
@@ -1480,6 +1514,8 @@ document.addEventListener("keydown", (e) => {
   else if (["1", "2", "3"].includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
     const id = $("#lb-stage").dataset.id;
     if (id) setStatus(id, ["todo", "done", "hold"][Number(e.key) - 1]);
+  } else if (e.key === "o" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    toggleOriginal();
   } else if (e.key === "n" && !e.ctrlKey && !e.metaKey && !e.altKey) {
     e.preventDefault();
     openNoteEditor();

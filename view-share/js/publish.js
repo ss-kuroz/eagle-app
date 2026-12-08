@@ -54,6 +54,12 @@ const VIDEO_EXTS = new Set([
 ]);
 const WEB_VIDEO_CONTAINERS = new Set(["mp4", "m4v", "webm", "mov"]);
 const WEB_VIDEO_CODECS = new Set(["h264", "vp8", "vp9", "av1"]);
+// Ảnh Chromium giải mã được để nén WebP (gif/svg/ico giữ nguyên: động / vector / quá nhỏ).
+const ENCODABLE_EXTS = new Set(["jpg", "jpeg", "jfif", "png", "webp", "avif", "bmp"]);
+// Video phát được trên web nhưng nặng hơn mức này thì vẫn tạo preview nhẹ để xem.
+const HEAVY_VIDEO_EDGE = 1920;
+const HEAVY_VIDEO_BPS = 8e6;
+const PREVIEW_VERSION = "p2";
 
 const mimeOf = (ext) => MIME[ext] || "application/octet-stream";
 
@@ -98,6 +104,7 @@ const buildManifest = (snapshot, { originals = true, maxOriginalBytes = 0 } = {}
   const uploads = [];
   const skipped = [];
   const videos = []; // ứng viên preview: { id, path, ext, ver }
+  const images = []; // ứng viên nén WebP: { id, filePath, fileSize, fileVer, thumbPath, thumbSize, thumbVer }
   for (const it of snapshot.items) {
     const id = safeSeg(it.id);
     const ext = safeExt(it.ext);
@@ -128,6 +135,18 @@ const buildManifest = (snapshot, { originals = true, maxOriginalBytes = 0 } = {}
       continue;
     }
     if (isVideo) videos.push({ id, path: it.filePath, ext, ver: `v${it.modifiedAt || 0}-${fileSt.size}` });
+    const encodable = ENCODABLE_EXTS.has(ext) && fileSt;
+    if (thumbSt || encodable) {
+      images.push({
+        id,
+        filePath: encodable ? it.filePath : null,
+        fileSize: encodable ? fileSt.size : 0,
+        fileVer: encodable ? `v${it.modifiedAt || 0}-${fileSt.size}` : null,
+        thumbPath: thumbSt ? it.thumbnailPath : null,
+        thumbSize: thumbSt ? thumbSt.size : 0,
+        thumbVer: thumbSt ? `t${Math.round(thumbSt.mtimeMs)}-${thumbSt.size}` : null,
+      });
+    }
 
     items[id] = {
       name: it.name,
@@ -144,6 +163,7 @@ const buildManifest = (snapshot, { originals = true, maxOriginalBytes = 0 } = {}
       modifiedAt: it.modifiedAt || 0,
       thumb,
       file,
+      display: null,
       preview: null,
     };
   }
@@ -165,7 +185,77 @@ const buildManifest = (snapshot, { originals = true, maxOriginalBytes = 0 } = {}
   // Trùng key (cùng file dùng cho cả thumb + file) chỉ upload một lần.
   const seen = new Set();
   const unique = uploads.filter((u) => !seen.has(u.key) && seen.add(u.key));
-  return { manifest, uploads: unique, skipped, videos };
+  return { manifest, uploads: unique, skipped, videos, images };
+};
+
+// ---------------------------------------------------------------- nén ảnh để xem trên web
+
+/**
+ * Ảnh: thumbnail lưới WebP (cạnh dài ≤ THUMB_EDGE) và bản xem lightbox WebP (cạnh dài ≤
+ * DISPLAY_EDGE). Chỉ dùng bản nén khi nhẹ hơn nguồn ít nhất 20 %; file gốc giữ nguyên để
+ * tải về / xem chất lượng gốc. Quyết định nhớ theo version nguồn (`ev`) nên lần publish
+ * sau không nén lại.
+ */
+const THUMB_EDGE = 800;
+const DISPLAY_EDGE = 2560;
+const ENCODE_VERSION = "e1";
+const makeImageVariants = async ({ images, manifest, uploads, prev, encode, tmpDir, signal, onProgress }) => {
+  const warnings = [];
+  const todo = [];
+  for (const im of images) {
+    const item = manifest.items[im.id];
+    if (!item) continue;
+    im.ev = `${ENCODE_VERSION}|${im.fileVer || ""}|${im.thumbVer || ""}|${item.file ? 1 : 0}`;
+    const p = prev?.items?.[im.id];
+    if (p && p.ev === im.ev) {
+      item.thumb = p.thumb;
+      item.display = p.display || null;
+      item.ev = p.ev;
+    } else todo.push(im);
+  }
+  if (!todo.length) return warnings;
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const put = (key, buf) => {
+    const out = path.join(tmpDir, key.replace(/[\/]/g, "_"));
+    fs.writeFileSync(out, buf);
+    uploads.push({ key, path: out, size: buf.length, type: "image/webp", temp: true });
+  };
+  let done = 0;
+  for (const im of todo) {
+    if (signal?.aborted) throw new Error("Đã huỷ");
+    onProgress({ phase: "optimize", done, total: todo.length, current: im.id });
+    const item = manifest.items[im.id];
+    try {
+      // Thumbnail lưới: từ thumbnail của Eagle (hoặc từ file khi Eagle không tạo thumbnail).
+      const tSrc = im.thumbPath || im.filePath;
+      const tSize = im.thumbPath ? im.thumbSize : im.fileSize;
+      if (tSrc && tSize > 40 * 1024) {
+        const r = await encode(tSrc, { maxEdge: THUMB_EDGE, quality: 0.8 });
+        if (r && r.buf.length < tSize * 0.8) {
+          const key = `i/${im.id}/${im.thumbVer || im.fileVer}/thumb-${ENCODE_VERSION}.webp`;
+          put(key, r.buf);
+          item.thumb = key;
+        }
+      }
+      // Bản xem lightbox: ảnh to/nặng mới cần (ảnh nhỏ thì xem thẳng file gốc).
+      const big = Math.max(item.w || 0, item.h || 0) > DISPLAY_EDGE;
+      if (im.filePath && (big || im.fileSize > 350 * 1024 || !item.file)) {
+        const r = await encode(im.filePath, { maxEdge: DISPLAY_EDGE, quality: 0.85 });
+        if (r && (r.buf.length < im.fileSize * 0.8 || !item.file)) {
+          const key = `i/${im.id}/${im.fileVer}/display-${ENCODE_VERSION}.webp`;
+          put(key, r.buf);
+          item.display = key;
+        }
+      }
+      item.ev = im.ev;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      warnings.push(`${item.name}: nén ảnh lỗi — ${err.message}`);
+    }
+    done++;
+  }
+  onProgress({ phase: "optimize", done, total: todo.length });
+  return warnings;
 };
 
 // ---------------------------------------------------------------- video preview
@@ -190,10 +280,18 @@ const run = (bin, args, signal) =>
   });
 
 const probeVideo = async (ffprobe, file, signal) => {
-  const out = await run(ffprobe, ["-v", "error", "-show_entries", "stream=codec_type,codec_name,pix_fmt", "-of", "json", file], signal);
-  const streams = JSON.parse(out).streams || [];
-  const v = streams.find((s) => s.codec_type === "video") || {};
-  return { codec: v.codec_name || "", pixFmt: v.pix_fmt || "", hasVideo: Boolean(v.codec_name) };
+  const out = await run(ffprobe, [
+    "-v", "error", "-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,bit_rate:format=bit_rate", "-of", "json", file,
+  ], signal);
+  const j = JSON.parse(out);
+  const v = (j.streams || []).find((s) => s.codec_type === "video") || {};
+  return {
+    codec: v.codec_name || "",
+    pixFmt: v.pix_fmt || "",
+    hasVideo: Boolean(v.codec_name),
+    edge: Math.max(Number(v.width) || 0, Number(v.height) || 0),
+    bps: Number(v.bit_rate) || Number(j.format?.bit_rate) || 0,
+  };
 };
 
 const hasAlpha = (pixFmt) => /^(yuva|rgba|bgra|argb|abgr|ya|gbrap|pal8)/.test(pixFmt);
@@ -204,13 +302,14 @@ const isWebPlayable = (ext, probe) =>
 const transcodePreview = async (ffmpeg, input, output, alpha, signal) => {
   const vf = [
     alpha ? "format=rgba,premultiply=inplace=1" : null,
-    "scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+    // Cạnh dài ≤ 1920, cạnh ngắn ≤ 1080 (cả video dọc), không phóng to.
+    "scale=w='if(gte(iw,ih),min(1920,iw),min(1080,iw))':h='if(gte(iw,ih),min(1080,ih),min(1920,ih))':force_original_aspect_ratio=decrease:force_divisible_by=2",
     "format=yuv420p",
   ].filter(Boolean).join(",");
   await run(ffmpeg, [
     "-hide_banner", "-v", "error", "-y", "-i", input,
     "-map", "0:v:0", "-map", "0:a:0?", "-vf", vf,
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-profile:v", "high",
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-profile:v", "high",
     "-c:a", "aac", "-b:a", "128k", "-ac", "2",
     "-map_metadata", "-1", "-write_tmcd", "0", "-movflags", "+faststart", output,
   ], signal);
@@ -227,10 +326,12 @@ const makePreviews = async ({ videos, manifest, uploads, prev, bins, tmpDir, sig
     const p = prev?.items?.[v.id];
     const item = manifest.items[v.id];
     if (!item) continue;
-    // Đã quyết định cho đúng version này (và cùng việc có/không file gốc) → dùng lại.
-    if (p && p.pvv === `${v.ver}|${item.file ? 1 : 0}`) {
+    const pvv = `${v.ver}|${item.file ? 1 : 0}|${PREVIEW_VERSION}`;
+    // Đã quyết định cho đúng version này (và cùng việc có/không file gốc) → dùng lại. Bản
+    // cũ (trước PREVIEW_VERSION) đã có preview thì giữ, khỏi transcode lại.
+    if (p && (p.pvv === pvv || (p.preview && p.pvv === `${v.ver}|${item.file ? 1 : 0}`))) {
       item.preview = p.preview;
-      item.pvv = p.pvv;
+      item.pvv = pvv;
     } else todo.push(v);
   }
   fs.mkdirSync(tmpDir, { recursive: true });
@@ -241,14 +342,15 @@ const makePreviews = async ({ videos, manifest, uploads, prev, bins, tmpDir, sig
     const item = manifest.items[v.id];
     try {
       const probe = await probeVideo(bins.ffprobe, v.path, signal);
-      if (probe.hasVideo && !(item.file && isWebPlayable(v.ext, probe))) {
+      const heavy = probe.edge > HEAVY_VIDEO_EDGE || probe.bps > HEAVY_VIDEO_BPS;
+      if (probe.hasVideo && (heavy || !(item.file && isWebPlayable(v.ext, probe)))) {
         const out = path.join(tmpDir, `${v.id}-${v.ver}.mp4`);
         await transcodePreview(bins.ffmpeg, v.path, out, hasAlpha(probe.pixFmt), signal);
         const key = `i/${v.id}/${v.ver}/preview.mp4`;
         uploads.push({ key, path: out, size: fs.statSync(out).size, type: "video/mp4", temp: true });
         item.preview = key;
       }
-      item.pvv = `${v.ver}|${item.file ? 1 : 0}`;
+      item.pvv = `${v.ver}|${item.file ? 1 : 0}|${PREVIEW_VERSION}`;
     } catch (err) {
       if (signal?.aborted) throw err;
       warnings.push(`${item.name}: ${err.message}`);
@@ -435,7 +537,7 @@ const publish = async ({ api, shareId, snapshot, options = {}, onProgress = () =
   onProgress({ phase: "scan", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 });
   const originals = options.originals !== false;
   const prev = await api.get(shareId, signal);
-  const { manifest, uploads, skipped, videos } = buildManifest(snapshot, {
+  const { manifest, uploads, skipped, videos, images } = buildManifest(snapshot, {
     originals,
     maxOriginalBytes: options.maxOriginalBytes || 0,
   });
@@ -450,18 +552,24 @@ const publish = async ({ api, shareId, snapshot, options = {}, onProgress = () =
 
   try {
     let warnings = [];
+    if (options.images?.encode && images.length) {
+      warnings = await makeImageVariants({
+        images, manifest, uploads, prev, encode: options.images.encode,
+        tmpDir: options.images.tmpDir, signal: inner.signal, onProgress,
+      });
+    }
     if (options.previews && videos.length) {
-      warnings = await makePreviews({
+      warnings = warnings.concat(await makePreviews({
         videos, manifest, uploads, prev, bins: options.previews,
         tmpDir: options.previews.tmpDir, signal: inner.signal, onProgress,
-      });
+      }));
     }
     dropEmpty(manifest);
 
     const have = new Set();
-    for (const it of Object.values(prev?.items || {})) for (const k of [it.thumb, it.file, it.preview]) if (k) have.add(k);
+    for (const it of Object.values(prev?.items || {})) for (const k of [it.thumb, it.file, it.display, it.preview]) if (k) have.add(k);
     const needed = new Set();
-    for (const it of Object.values(manifest.items)) for (const k of [it.thumb, it.file, it.preview]) if (k) needed.add(k);
+    for (const it of Object.values(manifest.items)) for (const k of [it.thumb, it.file, it.display, it.preview]) if (k) needed.add(k);
     const todo = uploads.filter((u) => needed.has(u.key) && !have.has(u.key));
     const bytesTotal = todo.reduce((s, u) => s + u.size, 0);
     let done = 0;

@@ -45,6 +45,8 @@ const setProgress = (p) => {
   say(
     p.phase === "scan"
       ? "Đang đọc folder…"
+      : p.phase === "optimize"
+        ? `Nén ảnh để xem trên web ${p.done}/${p.total}…`
       : p.phase === "preview"
         ? `Tạo video preview ${p.done}/${p.total}…`
         : p.phase === "manifest"

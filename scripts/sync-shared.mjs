@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = join(root, "view-share", "js");
 const DEST = join(root, "view-share-folder", "js");
-const FILES = ["publish.js", "eagle-share.js", "settings.js", "ffmpeg-locate.js"];
+const FILES = ["publish.js", "eagle-share.js", "settings.js", "ffmpeg-locate.js", "image-encode.js"];
 const check = process.argv.includes("--check");
 
 const drift = [];

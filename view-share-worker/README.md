@@ -102,6 +102,21 @@ kiếm và ảnh đang ở đầu màn hình khi cuộn.
 - Chạy trên cùng WebSocket với status (hub trên kuro); giao thức ghi ở đầu
   `../view-share-store/lib/live.mjs`.
 
+## Nén để xem nhẹ (tải về luôn là file gốc)
+
+Plugin nén lúc publish / live sync, file gốc vẫn upload nguyên vẹn:
+
+- **Ảnh** (jpg/png/webp/avif/bmp): thumbnail lưới WebP cạnh dài ≤ 800 px, bản xem lightbox
+  WebP cạnh dài ≤ 2560 px (chất lượng 0,85). Nén bằng Chromium trong Eagle nên tự xoay
+  theo EXIF; không cần FFmpeg. Chỉ dùng bản nén khi nhẹ hơn nguồn ≥ 20 %; ảnh nhỏ
+  (< 350 KB, ≤ 2560 px) xem thẳng file gốc. GIF/SVG giữ nguyên.
+- **Video**: preview H.264 (cạnh dài ≤ 1920, CRF 23, AAC) cho video trình duyệt không phát
+  được **và** video nặng (> 1920 px hoặc > 8 Mbps). Cần FFmpeg + bật "Tạo preview video".
+- Quyết định nén nhớ theo version file (`ev`, `pvv` trong manifest) nên lần sau chỉ nén
+  item mới/đổi. Publish từ CLI (`publish-library.mjs`, Node thuần) bỏ qua bước nén ảnh.
+- Trên web: lightbox mặc định xem bản nhẹ; nút **Nhẹ/Gốc** trên thanh lightbox (phím **O**)
+  chuyển sang chất lượng gốc, trình duyệt nhớ lựa chọn. Nút ⤓ luôn tải file gốc.
+
 ## Cache & độ trễ
 
 - **Sửa trong Eagle → web**: plugin View Share chạy nền chụp folder mỗi ~3 s (folder lớn

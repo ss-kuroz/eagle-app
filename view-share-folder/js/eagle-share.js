@@ -14,6 +14,11 @@
 
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { createImageEncoder } = require("./image-encode.js");
+
+// Nén ảnh WebP để xem trên web (null ngoài Eagle → publish dùng file gốc như trước).
+let encoder;
+const imageEncoder = () => (encoder === undefined ? (encoder = createImageEncoder()) : encoder);
 
 const libraryInfo = (eagle) => ({ name: eagle.library?.name || null, path: eagle.library?.path || null });
 
@@ -109,7 +114,10 @@ const shareFolder = async ({ eagle, pub, api, folderId, share, opts, bins, tmpBa
   const snapshot = await snapshotFolder(eagle, folderId, { subfolders: opts.subfolders });
   snapshot.title = titleFor(share, snapshot.source.folderName, title);
   if (!snapshot.items.length) throw new Error("Folder không có item nào");
-  const previews = opts.wantPreviews && bins ? { ...bins, tmpDir: path.join(tmpBase, String(Date.now())) } : null;
+  const tmpDir = path.join(tmpBase, String(Date.now()));
+  const previews = opts.wantPreviews && bins ? { ...bins, tmpDir } : null;
+  const enc = imageEncoder();
+  const images = enc ? { encode: enc, tmpDir } : null;
   const res = await pub.publish({
     api,
     // Share cũ giữ id của nó; share mới dùng id cố định theo folder → share lại ra đúng link cũ.
@@ -120,6 +128,7 @@ const shareFolder = async ({ eagle, pub, api, folderId, share, opts, bins, tmpBa
       maxOriginalBytes: opts.maxOriginalBytes,
       liveSync: opts.liveSync,
       previews,
+      images,
       password,
     },
     onProgress,

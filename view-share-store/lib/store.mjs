@@ -3,7 +3,7 @@
  *
  * Bố cục dưới ROOT:
  *   shares/<id>/manifest.json            manifest đầy đủ (passwordHash chỉ admin/Worker thấy)
- *   shares/<id>/i/<itemId>/<ver>/{thumb,file,preview}.<ext>
+ *   shares/<id>/i/<itemId>/<ver>/{thumb,file,preview,display}[-<ver>].<ext>
  *   tmp/                                 file đang upload (rename nguyên tử khi xong)
  *
  * Contract (mọi hàm async, ném HttpError(status, message)):
@@ -19,7 +19,7 @@ import { pbkdf2, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 
 export const SHARE_ID_RE = /^[A-Za-z0-9_-]{6,40}$/;
-export const FILE_KEY_RE = /^i\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_.-]{1,64}\/(thumb|file|preview)\.[a-z0-9]{1,10}$/;
+export const FILE_KEY_RE = /^i\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_.-]{1,64}\/(thumb|file|preview|display)(-[a-z0-9]{1,8})?\.[a-z0-9]{1,10}$/;
 const PBKDF2_ITER = 100000;
 export const MANIFEST_VERSION = 1;
 
@@ -49,7 +49,7 @@ export const verifyPassword = async (password, stored) => {
 
 const referencedKeys = (m) => {
   const keys = new Set();
-  for (const it of Object.values(m.items || {})) for (const k of [it.thumb, it.file, it.preview]) if (k) keys.add(k);
+  for (const it of Object.values(m.items || {})) for (const k of [it.thumb, it.file, it.display, it.preview]) if (k) keys.add(k);
   return keys;
 };
 
@@ -59,7 +59,7 @@ export const validateManifest = (m) => {
   if (!m.root || typeof m.root !== "object") return "thiếu root folder";
   if (!m.items || typeof m.items !== "object") return "thiếu items";
   for (const [itemId, it] of Object.entries(m.items)) {
-    for (const k of [it.thumb, it.file, it.preview]) {
+    for (const k of [it.thumb, it.file, it.display, it.preview]) {
       if (k != null && !FILE_KEY_RE.test(k)) return `key không hợp lệ ở item ${itemId}: ${k}`;
     }
   }
