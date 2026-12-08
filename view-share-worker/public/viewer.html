@@ -83,6 +83,17 @@
       <aside id="lb-meta" class="lb-meta" hidden></aside>
       <div id="lb-stamp" class="stamp" hidden></div>
     </div>
+    <div id="lb-note" class="lb-note">
+      <button id="lb-note-view" class="lb-note-view" type="button" title="Sửa ghi chú (N)"></button>
+      <form id="lb-note-form" class="lb-note-form" hidden>
+        <textarea id="lb-note-text" rows="3" maxlength="4000" placeholder="Ghi chú cho item này (đồng bộ vào Eagle)…" enterkeyhint="enter"></textarea>
+        <div class="lb-note-act">
+          <span id="lb-note-info" class="muted"></span>
+          <button id="lb-note-cancel" type="button">Huỷ</button>
+          <button type="submit" class="primary" title="Lưu (Ctrl+Enter)">Lưu</button>
+        </div>
+      </form>
+    </div>
     <div id="lb-status" class="lb-status" role="radiogroup" aria-label="Status">
       <button data-st="todo" role="radio" title="Chưa làm (1)">Chưa làm</button>
       <button data-st="done" role="radio" title="Đã làm (2)">Đã làm</button>

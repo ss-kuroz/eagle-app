@@ -207,3 +207,62 @@ test("tên không được trùng trong share (không phân biệt hoa thường
     s.close();
   }
 });
+
+test("ghi chú: realtime, plugin lấy về + xác nhận, manifest mới dọn lớp phủ", async () => {
+  const s = await setup();
+  withAuth(s.server);
+  const put = (annA = "") =>
+    s.admin("PUT", `/api/admin/shares/${ID}/manifest`, {
+      title: "t",
+      root: { id: "R", name: "R", items: ["A", "B"], children: [] },
+      items: { A: { name: "a", ext: "png", annotation: annA }, B: { name: "b", ext: "png" } },
+    });
+  const pending = async () => (await (await s.admin("GET", `/api/admin/shares/${ID}/notes`)).json()).notes;
+  const ack = async (acks) => (await (await s.admin("POST", `/api/admin/shares/${ID}/notes/ack`, { acks })).json()).acked;
+  try {
+    await put("cũ");
+    const a = await s.client();
+    const b = await s.client();
+    a.send({ type: "hello", id: "clientA1", name: "An" });
+    await sleep(50);
+    a.send({ type: "setNote", item: "A", text: "cảnh 3\r\nquay lại  " });
+    a.send({ type: "setNote", item: "B", text: "" }); // trùng annotation gốc → không tạo lớp phủ
+    a.send({ type: "setNote", item: "NOPE", text: "x" });
+    await sleep(100);
+    assert.deepEqual(b.last("note"), { type: "note", item: "A", note: { text: "cảnh 3\nquay lại", by: "An", at: b.last("note").note.at, applied: false } });
+    assert.equal(a.msgs.filter((m) => m.type === "error" && m.note).length, 1);
+    const p1 = await pending();
+    assert.deepEqual(p1.map((n) => [n.item, n.text]), [["A", "cảnh 3\nquay lại"]]);
+    // Sửa thêm trong lúc plugin ghi → ack phiên bản cũ bị bỏ qua.
+    a.send({ type: "setNote", item: "A", text: "cảnh 4" });
+    await sleep(50);
+    assert.equal(await ack([{ item: "A", at: p1[0].at, ok: true }]), 0);
+    const p2 = await pending();
+    assert.equal(p2[0].text, "cảnh 4");
+    assert.equal(await ack([{ item: "A", at: p2[0].at, ok: true }]), 1);
+    await sleep(50);
+    assert.equal(b.last("note").note.applied, true);
+    assert.deepEqual(await pending(), []);
+    // client mới thấy lớp phủ trong snapshot
+    const c = await s.client();
+    await sleep(50);
+    assert.equal(c.msgs[0].notes.A.text, "cảnh 4");
+    // live sync publish manifest có annotation mới → lớp phủ được dọn
+    await put("cảnh 4");
+    await sleep(100);
+    assert.deepEqual(b.last("notes").notes, {});
+    await sleep(400);
+    assert.deepEqual(JSON.parse(readFileSync(join(s.root, "shares", ID, "live.json"), "utf8")).notes, {});
+    // Plugin báo item không còn trong Eagle → bỏ ghi chú.
+    a.send({ type: "setNote", item: "B", text: "xoá rồi" });
+    await sleep(50);
+    const p3 = await pending();
+    assert.equal(await ack([{ item: "B", at: p3[0].at, ok: false }]), 1);
+    await sleep(50);
+    assert.equal(b.last("note").note, null);
+    for (const x of [a, b, c]) x.ws.close();
+    await sleep(50);
+  } finally {
+    s.close();
+  }
+});

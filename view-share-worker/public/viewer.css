@@ -294,3 +294,38 @@ body.following header { box-shadow: inset 0 3px 0 var(--accent); }
   .stbar button { padding: 4px 8px; font-size: 12px; gap: 4px; }
   .stbar button[data-st]::before { width: 8px; height: 8px; }
 }
+
+/* ghi chú item */
+.cell .nt {
+  position: absolute; top: 6px; left: 6px; z-index: 2; width: 22px; height: 22px; border-radius: 6px;
+  display: grid; place-items: center; font-size: 13px; line-height: 1; color: #111; background: #ffd75e;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .6); pointer-events: none;
+}
+.cell .nt[data-pending] { outline: 2px dashed rgba(255, 255, 255, .85); outline-offset: 1px; }
+.lb-note {
+  background: rgba(20, 20, 22, .92); border-top: 1px solid var(--line);
+  padding: 6px max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+}
+.lb-note-view {
+  display: block; width: min(820px, 100%); margin: 0 auto; padding: 6px 10px; border: 1px dashed var(--line);
+  border-radius: 8px; background: transparent; text-align: left; cursor: text; color: var(--muted);
+}
+.lb-note-view[data-has] { color: var(--text); border-style: solid; border-color: #6b5a1e; background: rgba(255, 215, 94, .08); }
+.lb-note-view .txt {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.lb-note-view .by { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
+.lb-note-form { width: min(820px, 100%); margin: 0 auto; }
+.lb-note-form textarea {
+  display: block; width: 100%; min-height: 64px; max-height: 32vh; resize: vertical; padding: 8px 10px;
+  border-radius: 8px; border: 1px solid var(--accent); background: #111214; color: var(--text);
+  font: inherit; font-size: 16px; /* ≥16px: iOS không tự zoom khi focus */
+}
+.lb-note-act { display: flex; align-items: center; gap: 8px; padding: 6px 0 0; }
+.lb-note-act .muted { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-note-act button {
+  min-height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); background: transparent; cursor: pointer;
+}
+.lb-note-act button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.lb-note-act button:disabled { opacity: .6; cursor: default; }

@@ -30,6 +30,10 @@ const activeTags = new Set();
 const statuses = new Map(); // itemId -> "done" | "hold" (không có = "todo")
 const ST_LABEL = { todo: "Chưa làm", done: "Đã làm", hold: "Tạm hoãn" };
 const stOf = (id) => statuses.get(id) || "todo";
+// Ghi chú: annotation của item trong Eagle (manifest), bị phủ bởi bản sửa trên web cho tới
+// khi plugin ghi vào Eagle và manifest mới khớp. itemId -> { text, by, at, applied }
+const notes = new Map();
+const noteOf = (id) => (notes.has(id) ? notes.get(id).text : M?.items[id]?.annotation || "");
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -113,7 +117,7 @@ const currentItems = (folderId) => {
   const ids = [...new Set($("#deep").checked ? deepItems(node) : node.items || [])];
   const q = norm($("#search").value.trim());
   let list = ids.map((id) => ({ id, ...M.items[id] })).filter((it) => it.name != null);
-  if (q) list = list.filter((it) => norm([it.name, it.ext, ...(it.tags || []), it.annotation, it.url].join(" ")).includes(q));
+  if (q) list = list.filter((it) => norm([it.name, it.ext, ...(it.tags || []), noteOf(it.id), it.url].join(" ")).includes(q));
   if (activeTags.size) list = list.filter((it) => [...activeTags].every((t) => (it.tags || []).includes(t)));
   // Đếm status trước khi lọc theo status (số hiện trong ô chọn lọc).
   const counts = { todo: 0, done: 0, hold: 0 };
@@ -192,6 +196,7 @@ const renderGrid = (list) => {
       return `<div class="cell" tabindex="0" data-id="${esc(it.id)}" data-st="${stOf(it.id)}" style="--r:${r.toFixed(4)};--c:${esc(it.color || "#222")}">
         ${src ? `<img loading="lazy" decoding="async" src="${src}" ${anim} alt="${esc(it.name)}">` : `<div class="ph">${esc(it.ext)}</div>`}
         ${k === "video" ? '<span class="play"></span>' : ""}${badge}
+        ${noteTag(it.id)}
         <button class="st" aria-label="Status: ${ST_LABEL[stOf(it.id)]}" title="Đổi status"></button>
         <div class="cap">${esc(it.name)}</div>
       </div>`;
@@ -235,9 +240,7 @@ const metaHtml = (it) => {
   const tags = (it.tags || []).length
     ? `<dt>Tag</dt><dd><div class="tags">${it.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div></dd>`
     : "";
-  return `<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}${tags}</dl>${
-    it.annotation ? `<div class="note">${esc(it.annotation)}</div>` : ""
-  }`;
+  return `<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}${tags}</dl>`;
 };
 
 const stageHtml = (it) => {
@@ -401,6 +404,7 @@ const openLightbox = (id) => {
     document.body.style.overflow = "hidden";
   }
   if (stage.dataset.id !== id) {
+    if (noteEditing && noteEditing !== id) commitNote(); // chuyển ảnh khi đang sửa → lưu nháp
     stage.dataset.id = id;
     stage.innerHTML = stageHtml(it);
     pzReset();
@@ -439,6 +443,7 @@ const openLightbox = (id) => {
   if (it.file) dl.href = fileUrl(it.file, true);
   $("#lb-meta").innerHTML = metaHtml(it);
   paintLbStatus();
+  paintLbNote();
   $("#lb-prev").hidden = idx <= 0;
   $("#lb-next").hidden = idx < 0 || idx >= view.length - 1;
   // Tải trước ảnh kế để lướt nhanh trên mobile.
@@ -451,6 +456,7 @@ const openLightbox = (id) => {
 const closeLightbox = (updateHash = true) => {
   const lb = $("#lb");
   if (lb.hidden) return;
+  if (noteEditing) commitNote();
   lb.querySelectorAll("video, audio").forEach((m) => m.pause());
   lb.hidden = true;
   $("#lb-stage").innerHTML = "";
@@ -540,6 +546,137 @@ const revertStatus = (id, st, why) => {
   toast(`Không lưu được status: ${why}`);
 };
 
+// ---------------------------------------------------------------- ghi chú
+
+const noteTag = (id) => {
+  const t = noteOf(id);
+  if (!t) return "";
+  const n = notes.get(id);
+  return `<span class="nt" ${n && !n.applied ? "data-pending" : ""} title="${esc(t.slice(0, 300))}">✎</span>`;
+};
+
+let noteEditing = null; // item đang mở ô sửa
+let noteSaving = null; // { item, text, timer } — chờ server xác nhận
+
+const noteInfo = (id) => {
+  const n = notes.get(id);
+  if (!n) return noteOf(id) ? "từ Eagle" : "";
+  const who = n.by ? `${n.by} sửa` : "đã sửa";
+  return `${who} · ${fmtDate(n.at)} · ${n.applied ? "đã vào Eagle" : "chờ ghi vào Eagle"}`;
+};
+
+/** Ô ghi chú trong lightbox (chế độ xem). Đang sửa thì không đụng vào bản nháp. */
+const paintLbNote = () => {
+  const id = $("#lb-stage").dataset.id;
+  if (!id || $("#lb").hidden) return;
+  const t = noteOf(id);
+  const v = $("#lb-note-view");
+  v.toggleAttribute("data-has", Boolean(t));
+  v.innerHTML = t
+    ? `<span class="txt">${esc(t)}</span><span class="by">${esc(noteInfo(id))}</span>`
+    : "+ Thêm ghi chú";
+  const editing = noteEditing === id;
+  v.hidden = editing;
+  $("#lb-note-form").hidden = !editing;
+};
+
+/** Biểu tượng ghi chú trên ô lưới, sửa tại chỗ (không dựng lại ảnh). */
+const paintNote = (id) => {
+  const cell = $(`#grid .cell[data-id="${CSS.escape(id)}"]`);
+  if (cell) {
+    cell.querySelector(".nt")?.remove();
+    const tag = noteTag(id);
+    if (tag) cell.querySelector(".st").insertAdjacentHTML("beforebegin", tag);
+  }
+  if ($("#lb-stage").dataset.id === id) paintLbNote();
+};
+const paintAllNotes = () => {
+  for (const cell of $("#grid").children) paintNote(cell.dataset.id);
+  paintLbNote();
+};
+
+const openNoteEditor = () => {
+  const id = $("#lb-stage").dataset.id;
+  if (!id) return;
+  noteEditing = id;
+  const ta = $("#lb-note-text");
+  ta.value = noteOf(id);
+  $("#lb-note-info").textContent = noteInfo(id);
+  paintLbNote();
+  refit();
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+};
+
+const closeNoteEditor = () => {
+  noteEditing = null;
+  paintLbNote();
+  refit();
+};
+
+const cleanNote = (s) => String(s ?? "").normalize("NFC").replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+
+/** Gửi bản nháp đang sửa (nếu khác bản hiện có) rồi đóng ô sửa. */
+const commitNote = () => {
+  const id = noteEditing;
+  if (!id) return;
+  const text = cleanNote($("#lb-note-text").value);
+  if (text === cleanNote(noteOf(id))) return closeNoteEditor();
+  if (ws?.readyState !== 1) {
+    connectLive();
+    $("#lb-note-info").textContent = "Mất kết nối realtime — chưa lưu, thử lại sau giây lát.";
+    return toast("Đang mất kết nối realtime — ghi chú chưa được lưu.");
+  }
+  clearTimeout(noteSaving?.timer);
+  noteSaving = {
+    item: id,
+    text,
+    timer: setTimeout(() => {
+      noteSaving = null;
+      toast("Không lưu được ghi chú: không có phản hồi từ server");
+    }, 8000),
+  };
+  // Hiện ngay như đã lưu; server xác nhận bằng tin "note" (lỗi thì trả lại bản cũ).
+  noteSaving.prev = notes.get(id) || null;
+  notes.set(id, { text, by: shownName || myName, at: Date.now(), applied: false });
+  wsSend({ type: "setNote", item: id, text });
+  noteEditing = null;
+  paintNote(id);
+  refit();
+};
+
+const onNote = (item, note) => {
+  if (noteSaving?.item === item) {
+    clearTimeout(noteSaving.timer);
+    noteSaving = null;
+  }
+  if (note) notes.set(item, note);
+  else notes.delete(item);
+  if (noteEditing === item && cleanNote($("#lb-note-text").value) !== cleanNote(noteOf(item))) {
+    $("#lb-note-info").textContent = `${note?.by || "Eagle"} vừa sửa ghi chú này — lưu sẽ ghi đè.`;
+  }
+  paintNote(item);
+  if ($("#search").value.trim()) render();
+};
+
+const onNoteError = (item, message) => {
+  if (noteSaving?.item === item) {
+    clearTimeout(noteSaving.timer);
+    if (noteSaving.prev) notes.set(item, noteSaving.prev);
+    else notes.delete(item);
+    noteSaving = null;
+    paintNote(item);
+  }
+  toast(`Không lưu được ghi chú: ${message}`);
+};
+
+$("#lb-note-view").addEventListener("click", openNoteEditor);
+$("#lb-note-cancel").addEventListener("click", closeNoteEditor);
+$("#lb-note-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  commitNote();
+});
+
 // WebSocket realtime: snapshot khi nối (kể cả nối lại) + từng lần đổi từ mọi thiết bị.
 let ws = null;
 let wsRetry = 0;
@@ -581,10 +718,19 @@ const connectLive = () => {
       pendingSet.clear();
       statuses.clear();
       for (const [id, st] of Object.entries(msg.statuses || {})) applyStatus(id, st);
+      notes.clear();
+      for (const [id, n] of Object.entries(msg.notes || {})) notes.set(id, n);
       render();
+      paintAllNotes();
       for (const cell of $("#grid").children) paintStatus(cell.dataset.id);
       paintLbStatus();
       onSync(msg.sync || {}, {});
+    } else if (msg.type === "note") {
+      onNote(msg.item, msg.note);
+    } else if (msg.type === "notes") {
+      notes.clear();
+      for (const [id, n] of Object.entries(msg.notes || {})) notes.set(id, n);
+      paintAllNotes();
     } else if (msg.type === "helloOk") {
       onHelloOk(msg.name);
     } else if (msg.type === "nameTaken") {
@@ -618,6 +764,8 @@ const connectLive = () => {
       }
       toast(msg.ok ? `${msg.by} đã đồng ý — bạn đang làm chủ sync view.` : msg.reason || `${msg.by} đã từ chối lời xin làm chủ.`, msg.ok ? "ok" : "info");
       paintSync();
+    } else if (msg.type === "error" && msg.note) {
+      onNoteError(msg.item, msg.message);
     } else if (msg.type === "error") {
       if (msg.item && pendingSet.has(msg.item)) revertStatus(msg.item, stOf(msg.item), msg.message);
       else toast(msg.message);
@@ -993,6 +1141,7 @@ const applyManifest = (m) => {
     closeLightbox(false);
     writeHash({ f }, false);
   } else render();
+  paintAllNotes();
 };
 
 // ---------------------------------------------------------------- live sync
@@ -1151,6 +1300,12 @@ $("#lb-stage").addEventListener("click", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (e.target.closest?.("#lb-note-form")) {
+    // Đang gõ ghi chú: phím tắt lightbox tắt; Esc huỷ, Ctrl/⌘+Enter lưu.
+    if (e.key === "Escape") (e.preventDefault(), closeNoteEditor());
+    else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) (e.preventDefault(), commitNote());
+    return;
+  }
   if (e.key === "Escape" && !menu.hidden) return closeMenu();
   if ($("#lb").hidden) {
     if (e.key === "/" && document.activeElement !== $("#search")) (e.preventDefault(), $("#search").focus());
@@ -1162,6 +1317,9 @@ document.addEventListener("keydown", (e) => {
   else if (["1", "2", "3"].includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
     const id = $("#lb-stage").dataset.id;
     if (id) setStatus(id, ["todo", "done", "hold"][Number(e.key) - 1]);
+  } else if (e.key === "n" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    openNoteEditor();
   } else if (e.key === "i") {
     $("#lb-meta").hidden = !$("#lb-meta").hidden;
     refit();

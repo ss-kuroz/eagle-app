@@ -199,6 +199,13 @@ export const createHandler = ({ store, token, log = false, notify = () => {}, li
       if (!(await store.getManifest(id))) throw new HttpError(404, "chưa có share này");
       return json(res, 200, { ok: true, imported: await live.importStatuses(id, (await readJson(req)).statuses) });
     }
+    if (p[2] === "notes" && (p.length === 3 || p[3] === "ack")) {
+      // Ghi chú sửa trên web → plugin Eagle lấy về ghi vào annotation rồi xác nhận.
+      if (!live) throw new HttpError(404, "realtime chưa bật");
+      if (!(await store.getManifest(id))) throw new HttpError(404, "chưa có share này");
+      if (p.length === 3 && req.method === "GET") return json(res, 200, { notes: await live.pendingNotes(id) });
+      if (p.length === 4 && req.method === "POST") return json(res, 200, { ok: true, acked: await live.ackNotes(id, (await readJson(req)).acks) });
+    }
     if (p[2] === "prune" && p.length === 3 && req.method === "POST") return json(res, 200, { ok: true, deleted: await store.prune(id) });
     throw new HttpError(404, "không có route admin này");
   } catch (err) {

@@ -12,22 +12,31 @@
  * lần (bắt kịp thay đổi lúc Eagle tắt). Sau đó chỉ publish khi chữ ký đổi VÀ giữ nguyên
  * qua hai lượt liên tiếp — tránh upload dở khi đang import/sửa hàng loạt. Publish chạy
  * qua withLock để không đụng publish tay. Lỗi giữ lại theo share, không dừng vòng lặp.
+ *
+ * Ghi chú web → Eagle: mỗi lượt, với MỌI share của library đang mở (kể cả không bật live
+ * sync), lấy ghi chú người xem sửa trên web (api.notes), ghi vào annotation của item rồi
+ * xác nhận (api.ackNotes). Chạy trước khi chụp snapshot nên annotation mới đi vào lần
+ * publish kế tiếp; kho thấy manifest khớp thì bỏ lớp phủ ghi chú.
  */
 "use strict";
 
 const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, onState = () => {}, intervalMs = 15000 }) => {
   let watched = []; // share đang theo dõi
+  let local = []; // mọi share của library đang mở (nhận ghi chú từ web)
+  let noteError = null; // lỗi ghi chú gần nhất (hiện trong trạng thái)
   const published = new Map(); // shareId → chữ ký đã publish
   const pending = new Map(); // shareId → chữ ký thấy ở lượt trước (chờ ổn định)
   const status = new Map(); // shareId → { at, ok, msg, syncing }
   let timer = null;
   let ticking = false;
 
-  const emit = () => onState({ watched: watched.map((s) => s.id), status: new Map(status) });
+  const state = () => ({ watched: watched.map((s) => s.id), status: new Map(status), noteError });
+  const emit = () => onState(state());
 
   const libMatch = (s) => es.sameLibrary(s.source, eagle);
 
   const setShares = (list) => {
+    local = list.filter((s) => !s.orphan && s.source?.folderId && libMatch(s));
     watched = list.filter((s) => !s.orphan && s.options?.liveSync && s.source?.folderId && libMatch(s));
     const ids = new Set(watched.map((s) => s.id));
     for (const m of [published, pending, status]) for (const k of [...m.keys()]) if (!ids.has(k)) m.delete(k);
@@ -59,11 +68,44 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
     emit();
   };
 
+  /** Ghi chú web của một share → annotation trong Eagle. → số ghi chú đã ghi. */
+  const pullNotes = async (share, api) => {
+    const notes = await api.notes(share.id);
+    if (!notes.length) return 0;
+    const acks = [];
+    for (const n of notes) {
+      const item = await eagle.item.getById(n.item);
+      if (!item || item.isDeleted) {
+        acks.push({ item: n.item, at: n.at, ok: false });
+        continue;
+      }
+      if ((item.annotation || "") !== n.text) {
+        item.annotation = n.text;
+        await item.save();
+      }
+      acks.push({ item: n.item, at: n.at, ok: true });
+    }
+    await api.ackNotes(share.id, acks);
+    return acks.filter((a) => a.ok).length;
+  };
+
   const tick = async () => {
     const api = getApi();
-    if (ticking || !api || !watched.length) return;
+    if (ticking || !api || (!watched.length && !local.length)) return;
     ticking = true;
     try {
+      const errs = [];
+      for (const share of [...local]) {
+        try {
+          await pullNotes(share, api);
+        } catch (err) {
+          errs.push(`${share.title || share.id}: ${err.message}`);
+        }
+      }
+      if ((errs[0] || null) !== noteError) {
+        noteError = errs[0] || null;
+        emit();
+      }
       for (const share of [...watched]) {
         try {
           await syncOne(share, api);
@@ -99,7 +141,7 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
       published.set(id, sig);
       pending.delete(id);
     },
-    state: () => ({ watched: watched.map((s) => s.id), status: new Map(status) }),
+    state,
   };
 };
 

@@ -361,6 +361,11 @@ const createApi = ({ baseUrl, publicUrl, token }) => {
     list: async (signal) => (await call("GET", "/api/admin/shares", { signal })).data,
     get: async (id, signal) => (await call("GET", sp(id), { signal, okStatuses: [404] })).data,
     remove: async (id, signal) => (await call("DELETE", sp(id), { signal })).data,
+    /** Ghi chú sửa trên web chưa vào Eagle → [{ item, text, at }] (share không còn → []). */
+    notes: async (id, signal) => (await call("GET", `${sp(id)}/notes`, { signal, okStatuses: [404] })).data?.notes || [],
+    /** acks: [{ item, at, ok }] — ok=false khi item không còn trong Eagle. */
+    ackNotes: async (id, acks, signal) =>
+      (await call("POST", `${sp(id)}/notes/ack`, { body: JSON.stringify({ acks }), type: "application/json", signal })).data,
     prune: async (id, signal) => (await call("POST", `${sp(id)}/prune`, { signal })).data,
     /** body: Buffer hoặc { path, size } (stream từ đĩa). */
     putFile: async (id, key, body, type, signal, onBytes) =>

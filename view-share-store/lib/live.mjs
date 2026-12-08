@@ -3,11 +3,16 @@
  * status quay/chụp từng item, Sync view (một người dẫn view, người khác theo) và tin báo
  * manifest đổi. Mỗi share một "room"; dữ liệu bền ở shares/<id>/live.json (xoá cùng share).
  *
- *   createLive({ root, getManifest }) → { join(id, conn), manifestChanged(id, info), rooms }
+ *   createLive({ root, getManifest }) → { join(id, conn), manifestChanged(id, info),
+ *     pendingNotes(id), ackNotes(id, acks), importStatuses(id, statuses), rooms }
  *
- * conn: WsConn (lib/ws.mjs). Server gửi ngay { type: "snapshot", statuses, sync }.
+ * conn: WsConn (lib/ws.mjs). Server gửi ngay { type: "snapshot", statuses, notes, sync }.
  * Client gửi text "ping" → "pong", hoặc JSON:
  *   setStatus { item, status }  "todo"|"done"|"hold" → broadcast { type: "set", item, status, at }
+ *   setNote { item, text } → broadcast { type: "note", item, note: { text, by, at, applied } }
+ *     Ghi chú web là lớp phủ lên annotation trong manifest cho tới khi plugin Eagle ghi vào
+ *     item (pendingNotes → ackNotes) và manifest mới phản ánh nó (manifestChanged xoá lớp
+ *     phủ, broadcast { type: "notes", notes }).
  *   hello { id, name } · lead · follow { on } · view { view } · release · request ·
  *   answer { reqId, ok }  — giống hệt giao thức cũ (xem README Worker, mục Sync view)
  * hello: tên trùng (không phân biệt hoa thường) với người khác trong share → { type: "nameTaken" }
@@ -26,6 +31,14 @@ export const LEADER_GRACE_MS = 20000;
 export const REQUEST_TTL_MS = 60000;
 const MAX_VIEW_BYTES = 8192;
 const SAVE_DELAY_MS = 300;
+export const MAX_NOTE_CHARS = 4000;
+
+/** Chuẩn hoá ghi chú: NFC, xuống dòng \n, bỏ khoảng trắng cuối, tối đa MAX_NOTE_CHARS. */
+export const cleanNote = (s) =>
+  String(s ?? "").normalize("NFC").replace(/\r\n?/g, "\n").replace(/\s+$/, "").slice(0, MAX_NOTE_CHARS);
+/** Lớp phủ gửi cho client (không lộ trường nội bộ). */
+const publicNotes = (notes) =>
+  Object.fromEntries(Object.entries(notes).map(([k, n]) => [k, { text: n.text, by: n.by, at: n.at, applied: Boolean(n.applied) }]));
 
 const cleanName = (s) => String(s || "").normalize("NFC").replace(/\s+/g, " ").trim().slice(0, 40);
 /** Khoá so trùng tên: không phân biệt hoa thường, giữ dấu ("An" ≠ "Ân"). */
@@ -39,12 +52,13 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
   const loadRoom = async (id) => {
     let room = rooms.get(id);
     if (room) return room.ready.then(() => room);
-    room = { id, conns: new Set(), statuses: {}, leader: null, view: null, reqs: new Map(), grace: null, saveTimer: null, gone: false };
+    room = { id, conns: new Set(), statuses: {}, notes: {}, leader: null, view: null, reqs: new Map(), grace: null, saveTimer: null, gone: false };
     rooms.set(id, room);
     room.ready = (async () => {
       try {
         const d = JSON.parse(await readFile(file(id), "utf8"));
         room.statuses = d.statuses || {};
+        room.notes = d.notes || {};
         room.leader = d.leader || null;
         room.view = d.view || null;
       } catch {
@@ -65,7 +79,7 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
       try {
         await mkdir(join(root, "shares", room.id), { recursive: true });
         const tmp = `${file(room.id)}.tmp`;
-        await writeFile(tmp, JSON.stringify({ statuses: room.statuses, leader: room.leader, view: room.view }), "utf8");
+        await writeFile(tmp, JSON.stringify({ statuses: room.statuses, notes: room.notes, leader: room.leader, view: room.view }), "utf8");
         await rename(tmp, file(room.id));
       } catch (err) {
         console.error(`live ${room.id}: lưu lỗi`, err);
@@ -144,6 +158,22 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
         else room.statuses[item] = msg.status;
         save(room);
         return broadcast(room, { type: "set", item, status: msg.status, at: Date.now() });
+      }
+      case "setNote": {
+        const item = String(msg.item || "");
+        const m = await getManifest(room.id);
+        if (!m?.items?.[item]) return err("không có item này trong share", { item, note: true });
+        if (String(msg.text ?? "").length > MAX_NOTE_CHARS + 100) return err(`ghi chú tối đa ${MAX_NOTE_CHARS} ký tự`, { item, note: true });
+        const text = cleanNote(msg.text);
+        const base = cleanNote(m.items[item].annotation);
+        const cur = room.notes[item];
+        if (!cur && text === base) return send(conn, { type: "note", item, note: null });
+        if (cur && cur.text === text) return send(conn, { type: "note", item, note: publicNotes({ x: cur }).x });
+        // Mỗi lần sửa có "at" riêng (tăng dần) để plugin xác nhận đúng phiên bản đã ghi vào Eagle.
+        const at = Math.max(Date.now(), (cur?.at || 0) + 1);
+        room.notes[item] = { text, by: conn.name || "", at, applied: 0 };
+        save(room);
+        return broadcast(room, { type: "note", item, note: publicNotes({ x: room.notes[item] }).x });
       }
       case "hello": {
         if (!ID_RE.test(String(msg.id || ""))) return err("clientId không hợp lệ");
@@ -253,12 +283,73 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
     room.conns.add(conn);
     conn.on("message", (text) => onMessage(room, conn, text).catch((e) => console.error(`live ${id}:`, e)));
     conn.on("close", () => onClose(room, conn));
-    send(conn, { type: "snapshot", hub: "kuro", statuses: room.statuses, sync: syncState(room) });
+    send(conn, { type: "snapshot", hub: "kuro", statuses: room.statuses, notes: publicNotes(room.notes), sync: syncState(room) });
+  };
+
+  /** Bỏ room khỏi RAM nếu không ai dùng (dữ liệu đã/đang ghi ra live.json). */
+  const maybeUnload = (room) => {
+    if (room.conns.size || room.leader) return;
+    setTimeout(() => !room.conns.size && rooms.get(room.id) === room && !room.leader && rooms.delete(room.id), SAVE_DELAY_MS * 2).unref?.();
+  };
+
+  /** Ghi chú web chưa vào Eagle (plugin lấy về). → [{ item, text, at }] */
+  const pendingNotes = async (id) => {
+    const room = await loadRoom(id);
+    const out = Object.entries(room.notes).filter(([, n]) => !n.applied).map(([item, n]) => ({ item, text: n.text, at: n.at }));
+    maybeUnload(room);
+    return out;
+  };
+
+  /**
+   * Plugin báo đã ghi vào Eagle: acks = [{ item, at, ok }]. Chỉ nhận đúng phiên bản "at"
+   * (sửa thêm trong lúc plugin ghi thì giữ chờ lượt sau). ok=false (item không còn trong
+   * Eagle) → bỏ ghi chú đó.
+   */
+  const ackNotes = async (id, acks) => {
+    const room = await loadRoom(id);
+    let n = 0;
+    for (const a of Array.isArray(acks) ? acks : []) {
+      const cur = room.notes[String(a?.item || "")];
+      if (!cur || cur.at !== a.at || cur.applied) continue;
+      if (a.ok === false) delete room.notes[a.item];
+      else cur.applied = Date.now();
+      n++;
+      broadcast(room, { type: "note", item: a.item, note: room.notes[a.item] ? publicNotes({ x: cur }).x : null });
+    }
+    if (n) save(room);
+    maybeUnload(room);
+    return n;
+  };
+
+  /** Manifest mới: lớp phủ nào đã khớp annotation (hoặc đã vào Eagle trước lần ghi này) thì bỏ. */
+  const reconcileNotes = async (id, updatedAt) => {
+    const room = await loadRoom(id);
+    if (room.gone || !Object.keys(room.notes).length) return maybeUnload(room);
+    const m = await getManifest(id);
+    let changed = false;
+    for (const [item, n] of Object.entries(room.notes)) {
+      const it = m?.items?.[item];
+      if (!it || cleanNote(it.annotation) === n.text || (n.applied && updatedAt >= n.applied)) {
+        delete room.notes[item];
+        changed = true;
+      }
+    }
+    if (changed) {
+      save(room);
+      broadcast(room, { type: "notes", notes: publicNotes(room.notes) });
+    }
+    maybeUnload(room);
   };
 
   /** Kho vừa ghi manifest / ngừng share. */
   const manifestChanged = (id, info) => {
     const room = rooms.get(id);
+    // Mã share cố định theo folder: share lại sau khi ngừng thì room cũ hoạt động lại.
+    if (room?.gone && !info.deleted) room.gone = false;
+    if (!info.deleted && info.updatedAt) {
+      // Chạy sau tin báo manifest: client tải manifest mới rồi nhận lớp phủ đã dọn.
+      reconcileNotes(id, info.updatedAt).catch((e) => console.error(`live ${id}: dọn ghi chú lỗi`, e));
+    }
     if (!room) return;
     broadcast(room, { type: "manifest", ...info });
     if (info.deleted) {
@@ -267,6 +358,7 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
       clearTimeout(room.saveTimer);
       clearTimeout(room.grace);
       room.statuses = {};
+      room.notes = {};
       room.leader = null;
       room.view = null;
       room.reqs.clear();
@@ -285,10 +377,10 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
     if (n) {
       room.gone = false;
       save(room);
-      for (const c of room.conns) send(c, { type: "snapshot", hub: "kuro", statuses: room.statuses, sync: syncState(room) });
+      for (const c of room.conns) send(c, { type: "snapshot", hub: "kuro", statuses: room.statuses, notes: publicNotes(room.notes), sync: syncState(room) });
     }
     return n;
   };
 
-  return { join: joinRoom, manifestChanged, importStatuses, rooms };
+  return { join: joinRoom, manifestChanged, importStatuses, pendingNotes, ackNotes, rooms };
 };

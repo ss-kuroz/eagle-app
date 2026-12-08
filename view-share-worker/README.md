@@ -35,14 +35,34 @@ lightbox.
   (phím 1/2/3). Hàng nút "Tất cả · Chưa làm · Đã làm · Tạm hoãn" dưới ô tìm kiếm lọc
   theo status và đếm số ảnh mỗi loại (bấm lại nút đang chọn để bỏ lọc).
 - Lưu trên kuro (`shares/<id>/live.json` của kho, xem `../view-share-store`), không nằm
-  trong manifest nên live sync của plugin không ghi đè. Ngừng share rồi share lại
-  folder thì có mã mới, nên status bắt đầu lại từ đầu.
+  trong manifest nên live sync của plugin không ghi đè. Ngừng share thì status bị xoá;
+  share lại cùng folder vẫn ra link cũ nhưng status bắt đầu lại từ đầu.
 - Realtime: `GET /api/view/<id>/live` — Worker kiểm quyền xem rồi chuyển thẳng WebSocket
   tới hub trên kho qua VPC (1 request Worker mỗi lần nối; mọi tin nhắn sau đó chạy trên
   kuro). Đổi status cũng đi qua WebSocket. Chấm cạnh tiêu đề xanh là đang nối realtime;
   mất mạng thì tự nối lại và nhận snapshot mới.
 - Ai mở được share (đã nhập mật khẩu nếu có) thì đổi được status. Muốn giới hạn người
   sửa thì đặt mật khẩu cho share.
+
+## Ghi chú (đồng bộ với Eagle)
+
+Ghi chú của một item chính là ô **annotation** của item đó trong Eagle.
+
+- Trong lightbox, bấm ô ghi chú dưới ảnh (hoặc phím **N**) để sửa; **Lưu** hoặc
+  Ctrl/⌘+Enter để lưu, Esc để huỷ. Chuyển sang ảnh khác khi đang sửa thì bản nháp tự
+  lưu. Ảnh có ghi chú hiện dấu ✎ vàng ở góc trên trái của ô lưới (rê chuột để đọc). Ô tìm
+  kiếm tìm cả trong ghi chú.
+- Sửa trên web đi qua WebSocket tới kuro, mọi thiết bị đang xem thấy ngay. Kho giữ bản
+  sửa như một lớp phủ lên annotation trong manifest (`notes` trong `live.json`).
+- Plugin **View Share** (chạy nền trong Eagle) mỗi 15 s lấy các ghi chú chưa vào Eagle
+  (`GET /api/admin/shares/<id>/notes`) của mọi share thuộc library đang mở, ghi vào
+  annotation rồi xác nhận (`POST …/notes/ack`). Dòng dưới ghi chú cho biết trạng thái:
+  "chờ ghi vào Eagle" (Eagle chưa mở) → "đã vào Eagle" → "từ Eagle" khi live sync đã
+  publish manifest mới và kho bỏ lớp phủ. Dấu ✎ viền đứt nghĩa là còn chờ Eagle.
+- Sửa annotation trong Eagle: live sync publish như mọi thay đổi khác, web cập nhật theo.
+- Hai bên cùng sửa: bản sửa trên web thắng khi plugin ghi vào Eagle (last write wins).
+  Đang sửa trên web mà người khác vừa lưu thì ô sửa báo trước khi bạn ghi đè.
+- Item đã bị xoá khỏi Eagle thì ghi chú web của nó bị bỏ.
 
 ## Xem ảnh to (hand tool)
 

@@ -10,11 +10,14 @@ qua Workers VPC service `eagle-view-share-store` (Cloudflare Tunnel → `127.0.0
 - Nghe `127.0.0.1:8791` (cho VPC) và `<IP Tailscale>:8791` (cho plugin); không có cổng
   public. Mọi route cần `Authorization: Bearer <EAGLE_VIEW_SHARE_TOKEN>`.
 - **Realtime** (`lib/live.mjs` + `lib/ws.mjs`, WebSocket tự viết, không dependency): status
-  quay/chụp, Sync view và tin báo manifest đổi. Worker kiểm quyền xem rồi chuyển thẳng
-  socket của viewer vào `/internal/live/<id>` qua VPC; mọi tin nhắn chạy trên kuro. Status
-  và chủ sync lưu ở `shares/<id>/live.json` (xoá cùng share); lời xin làm chủ chỉ trong RAM.
+  quay/chụp, ghi chú item, Sync view và tin báo manifest đổi. Worker kiểm quyền xem rồi chuyển thẳng
+  socket của viewer vào `/internal/live/<id>` qua VPC; mọi tin nhắn chạy trên kuro. Status,
+  ghi chú sửa trên web và chủ sync lưu ở `shares/<id>/live.json` (xoá cùng share); lời xin làm chủ chỉ trong RAM.
   Ghi manifest hoặc ngừng share thì hub báo ngay cho viewer đang mở share đó.
 - `POST /api/admin/shares/<id>/live/import` `{ statuses }`: nhập status (không ghi đè).
+- `GET /api/admin/shares/<id>/notes` → `{ notes: [{ item, text, at }] }`: ghi chú sửa trên web
+  chưa vào Eagle; `POST …/notes/ack` `{ acks: [{ item, at, ok }] }` sau khi plugin ghi vào
+  annotation (`ok: false` = item không còn). Manifest mới có annotation khớp thì kho bỏ lớp phủ.
 - Dữ liệu ở `/var/lib/eagle-view-share/shares/<id>/{manifest.json,i/…}`, file đang upload
   ở `tmp/` (rename nguyên tử khi xong, file bỏ dở > 24 h bị dọn). Kho từ chối upload
   (507) khi đĩa trống < 5 GiB.
