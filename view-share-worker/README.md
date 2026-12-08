@@ -51,6 +51,15 @@ lightbox.
 - Ai mở được share (đã nhập mật khẩu nếu có) thì đổi được status. Muốn giới hạn người
   sửa thì đặt mật khẩu cho share.
 
+## Lọc theo tag (đi sâu dần)
+
+- Hàng tag dưới thanh status chỉ hiện tag của các ảnh đang thấy trên lưới, kèm số ảnh còn
+  lại nếu chọn thêm tag đó; tag mà mọi ảnh còn lại đều có thì mờ và nằm cuối.
+- Bấm một tag → lưới chỉ còn ảnh có tag đó, hàng tag chỉ còn các tag mà những ảnh này có.
+  Bấm tiếp để thu hẹp tiếp tới khi hết tag để chọn.
+- Các tag đã chọn đứng đầu theo thứ tự chọn (`A › B › C`); bấm một tag để bỏ riêng tầng
+  đó, "Bỏ hết" để bỏ tất cả. Nhiều tag thì hàng thu gọn còn 2 dòng, có nút "Xem hết".
+
 ## Ghi chú (đồng bộ với Eagle)
 
 Ghi chú của một item chính là ô **annotation** của item đó trong Eagle.

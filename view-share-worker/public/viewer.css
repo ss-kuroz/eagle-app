@@ -361,3 +361,12 @@ body.following header { box-shadow: inset 0 3px 0 var(--accent); }
   border: 1px solid var(--line); color: var(--muted);
 }
 .lb-bar .lb-orig[data-on="1"] { border-color: #ffd75e; color: #ffd75e; }
+
+/* ---------- lọc tag đi sâu dần */
+#tagbar { flex-direction: column; align-items: stretch; overflow: visible; gap: 6px; }
+.tag-path, .tag-next { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#tagbar:not(.expanded) .tag-next { max-height: calc(2 * 26px + 6px); overflow: hidden; }
+.tag-sep { color: var(--muted); }
+.tag span { opacity: .75; font-size: 11px; }
+.tag.all { opacity: .55; }
+.tag.clear, .tag.more { background: transparent; border-style: dashed; align-self: flex-start; }

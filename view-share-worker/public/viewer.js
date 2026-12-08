@@ -172,15 +172,48 @@ const renderFolders = (folderId) => {
         .join("");
 };
 
-const renderTags = (folderId) => {
+// ---- lọc tag kiểu đi sâu dần: bấm một tag thì chỉ còn hiện các tag mà những ảnh còn lại
+// có (kèm số ảnh nếu chọn thêm), bấm tiếp để thu hẹp tiếp tới tầng sâu nhất. Các tag đã
+// chọn đứng đầu hàng theo thứ tự chọn, bấm để bỏ (bỏ một tầng thì các tầng sau vẫn giữ).
+const TAGS_COLLAPSED_ROWS = 2;
+let tagsExpanded = false;
+
+/** list = các ảnh đang hiện trên lưới (đã lọc theo tag, tìm kiếm, status). */
+const renderTags = (folderId, list) => {
   const node = folderById.get(folderId)?.node || M.root;
+  // Tag đã chọn không còn ảnh nào trong folder này (vừa đổi folder) → bỏ.
+  const inScope = new Set();
+  for (const id of new Set(deepItems(node))) for (const t of M.items[id]?.tags || []) inScope.add(t);
+  let pruned = false;
+  for (const t of [...activeTags]) if (!inScope.has(t)) (activeTags.delete(t), (pruned = true));
+  if (pruned) return render();
+
   const counts = new Map();
-  for (const id of new Set(deepItems(node))) for (const t of M.items[id]?.tags || []) counts.set(t, (counts.get(t) || 0) + 1);
-  const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 40);
-  for (const t of [...activeTags]) if (!counts.has(t)) activeTags.delete(t);
-  $("#tagbar").innerHTML = top
-    .map(([t, n]) => `<button class="tag ${activeTags.has(t) ? "on" : ""}" data-tag="${esc(t)}">${esc(t)} <span>${n}</span></button>`)
+  for (const it of list) for (const t of it.tags || []) if (!activeTags.has(t)) counts.set(t, (counts.get(t) || 0) + 1);
+  const total = list.length;
+  // Tag mà mọi ảnh còn lại đều có thì chọn thêm cũng không thu hẹp được → đẩy xuống cuối, mờ đi.
+  const next = [...counts].sort((a, b) => (a[1] === total) - (b[1] === total) || b[1] - a[1] || a[0].localeCompare(b[0], "vi"));
+  const chosen = [...activeTags]
+    .map((t, i) => `${i ? '<span class="tag-sep">›</span>' : ""}<button class="tag on" data-tag="${esc(t)}" title="Bỏ tag này">${esc(t)} ✕</button>`)
     .join("");
+  const bar = $("#tagbar");
+  bar.classList.toggle("expanded", tagsExpanded);
+  bar.innerHTML =
+    (chosen ? `<div class="tag-path">${chosen}${activeTags.size > 1 ? '<button class="tag clear" data-clear>Bỏ hết</button>' : ""}</div>` : "") +
+    (next.length
+      ? `<div class="tag-next">${next
+          .map(([t, n]) => `<button class="tag ${n === total ? "all" : ""}" data-tag="${esc(t)}">${esc(t)} <span>${n}</span></button>`)
+          .join("")}</div>`
+      : "");
+  // Nhiều tag: thu gọn còn vài hàng, có nút xem hết.
+  const box = bar.querySelector(".tag-next");
+  if (box) {
+    const row = box.firstElementChild?.offsetHeight || 28;
+    const over = box.scrollHeight > row * TAGS_COLLAPSED_ROWS + 6 * TAGS_COLLAPSED_ROWS + 2;
+    if (over || tagsExpanded) {
+      box.insertAdjacentHTML("afterend", `<button class="tag more" data-more>${tagsExpanded ? "Thu gọn ▴" : `Xem hết ${next.length} tag ▾`}</button>`);
+    }
+  }
 };
 
 const renderGrid = (list) => {
@@ -210,9 +243,9 @@ const render = () => {
   const { f, i } = readHash();
   const folderId = folderById.has(f) ? f : M.root.id;
   renderCrumbs(folderId);
-  renderTags(folderId);
   renderFolders(folderId);
   const list = currentItems(folderId);
+  renderTags(folderId, list);
   const counts = list.counts;
   renderStatusFilter(counts, counts.todo + counts.done + counts.hold);
   // Key gồm cả thumb/file (có version) để live sync đổi ảnh thì lưới dựng lại.
@@ -1430,6 +1463,14 @@ $("#stbar").addEventListener("click", (e) => {
   $("#stf").dispatchEvent(new Event("change"));
 });
 $("#tagbar").addEventListener("click", (e) => {
+  if (e.target.closest("[data-more]")) {
+    tagsExpanded = !tagsExpanded;
+    return render();
+  }
+  if (e.target.closest("[data-clear]")) {
+    activeTags.clear();
+    return render();
+  }
   const b = e.target.closest("[data-tag]");
   if (!b) return;
   const t = b.dataset.tag;
@@ -1505,7 +1546,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "Escape" && !menu.hidden) return closeMenu();
   if ($("#lb").hidden) {
-    if (e.key === "/" && document.activeElement !== $("#search")) (e.preventDefault(), $("#search").focus());
+    if (e.key === "/" && !e.target.closest?.("input, textarea")) (e.preventDefault(), $("#search").focus());
     return;
   }
   if (e.key === "Escape") closeLightbox();
