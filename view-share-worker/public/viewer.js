@@ -4,6 +4,10 @@
  * Đọc /api/view/<id> (401 → form mật khẩu → POST /api/view/<id>/unlock), dựng cây
  * folder, lưới ảnh justified và lightbox. Trạng thái nằm trên hash
  * (#f=<folderId>&i=<itemId>) để nút Back của điện thoại đóng lightbox / lên folder.
+ *
+ * Status quay/chụp (Chưa làm / Đã làm / Tạm hoãn): WebSocket /api/view/<id>/live nhận
+ * snapshot + mọi lần đổi từ thiết bị khác; đổi status = POST /api/view/<id>/status
+ * (cập nhật ngay trên máy này, lỗi thì trả lại như cũ).
  */
 
 const IMG = new Set(["jpg", "jpeg", "jfif", "png", "gif", "webp", "avif", "bmp", "svg", "ico", "apng"]);
@@ -19,6 +23,9 @@ let view = []; // item ids đang hiển thị (thứ tự lưới)
 let lbIndex = -1;
 let lbPushed = false; // lightbox mở bằng pushState → đóng bằng history.back()
 const activeTags = new Set();
+const statuses = new Map(); // itemId -> "done" | "hold" (không có = "todo")
+const ST_LABEL = { todo: "Chưa làm", done: "Đã làm", hold: "Tạm hoãn" };
+const stOf = (id) => statuses.get(id) || "todo";
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -104,8 +111,20 @@ const currentItems = (folderId) => {
   let list = ids.map((id) => ({ id, ...M.items[id] })).filter((it) => it.name != null);
   if (q) list = list.filter((it) => norm([it.name, it.ext, ...(it.tags || []), it.annotation, it.url].join(" ")).includes(q));
   if (activeTags.size) list = list.filter((it) => [...activeTags].every((t) => (it.tags || []).includes(t)));
+  // Đếm status trước khi lọc theo status (số hiện trong ô chọn lọc).
+  const counts = { todo: 0, done: 0, hold: 0 };
+  for (const it of list) counts[stOf(it.id)]++;
+  const stf = $("#stf").value;
+  // Ảnh đang mở trong lightbox giữ lại dù vừa đổi status ra khỏi bộ lọc → ‹ › vẫn đi tiếp được.
+  const keep = readHash().i;
+  if (stf) list = list.filter((it) => stOf(it.id) === stf || it.id === keep);
+  list.counts = counts;
   list.sort(SORTS[$("#sort").value] || SORTS["imported-desc"]);
   return list;
+};
+
+const renderStatusFilter = (counts, total) => {
+  for (const o of $("#stf").options) o.textContent = o.value ? `${ST_LABEL[o.value]} (${counts[o.value]})` : `Mọi status (${total})`;
 };
 
 // ---------------------------------------------------------------- render
@@ -160,9 +179,10 @@ const renderGrid = (list) => {
       // GIF: hover trên máy tính thì phát file gốc (thumbnail của Eagle là ảnh tĩnh).
       const anim = it.ext === "gif" && it.file && src !== fileUrl(it.file) ? `data-anim="${fileUrl(it.file)}"` : "";
       const badge = k === "video" || it.ext === "gif" ? `<span class="badge">${esc(it.ext)}</span>` : "";
-      return `<div class="cell" tabindex="0" data-id="${esc(it.id)}" style="--r:${r.toFixed(4)};--c:${esc(it.color || "#222")}">
+      return `<div class="cell" tabindex="0" data-id="${esc(it.id)}" data-st="${stOf(it.id)}" style="--r:${r.toFixed(4)};--c:${esc(it.color || "#222")}">
         ${src ? `<img loading="lazy" decoding="async" src="${src}" ${anim} alt="${esc(it.name)}">` : `<div class="ph">${esc(it.ext)}</div>`}
         ${k === "video" ? '<span class="play"></span>' : ""}${badge}
+        <button class="st" aria-label="Status: ${ST_LABEL[stOf(it.id)]}" title="Đổi status"></button>
         <div class="cap">${esc(it.name)}</div>
       </div>`;
     })
@@ -178,8 +198,10 @@ const render = () => {
   renderTags(folderId);
   renderFolders(folderId);
   const list = currentItems(folderId);
+  const counts = list.counts;
+  renderStatusFilter(counts, counts.todo + counts.done + counts.hold);
   // Key gồm cả thumb/file (có version) để live sync đổi ảnh thì lưới dựng lại.
-  const key = `${folderId}|${list.map((x) => `${x.id}:${x.name}:${x.thumb}:${x.file}`).join(",")}`;
+  const key = `${folderId}|${$("#stf").value}|${list.map((x) => `${x.id}:${x.name}:${x.thumb}:${x.file}`).join(",")}`;
   if (renderGrid.lastKey !== key) {
     renderGrid(list);
     renderGrid.lastKey = key;
@@ -303,6 +325,7 @@ const openLightbox = (id) => {
   dl.hidden = !it.file;
   if (it.file) dl.href = fileUrl(it.file, true);
   $("#lb-meta").innerHTML = metaHtml(it);
+  paintLbStatus();
   $("#lb-prev").hidden = idx <= 0;
   $("#lb-next").hidden = idx < 0 || idx >= view.length - 1;
   // Tải trước ảnh kế để lướt nhanh trên mobile.
@@ -332,6 +355,150 @@ const step = (d) => {
   if (next) writeHash({ f: readHash().f, i: next }, false);
 };
 
+// ---------------------------------------------------------------- status quay/chụp
+
+const paintLbStatus = () => {
+  const id = $("#lb-stage").dataset.id;
+  if (!id || $("#lb").hidden) return;
+  const st = stOf(id);
+  for (const b of $("#lb-status").children) b.setAttribute("aria-checked", String(b.dataset.st === st));
+  $("#lb-status").dataset.st = st;
+  const stamp = $("#lb-stamp");
+  stamp.hidden = st === "todo";
+  stamp.dataset.st = st;
+  stamp.textContent = ST_LABEL[st];
+};
+
+/** Áp status vào UI: ô lưới tại chỗ (không dựng lại ảnh); đang lọc theo status thì render lại. */
+const paintStatus = (id) => {
+  const st = stOf(id);
+  const cell = $(`#grid .cell[data-id="${CSS.escape(id)}"]`);
+  if (cell) {
+    cell.dataset.st = st;
+    cell.querySelector(".st")?.setAttribute("aria-label", `Status: ${ST_LABEL[st]}`);
+  }
+  if ($("#lb-stage").dataset.id === id) paintLbStatus();
+};
+
+const applyStatus = (id, st) => {
+  if (st === "todo") statuses.delete(id);
+  else statuses.set(id, st);
+};
+
+let toastTimer;
+const toast = (msg) => {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 3500);
+};
+
+const setStatus = async (id, st) => {
+  if (!M?.items[id] || stOf(id) === st) return;
+  const prev = stOf(id);
+  applyStatus(id, st);
+  render(); // đếm + bộ lọc
+  paintStatus(id);
+  try {
+    const res = await fetch(`/api/view/${encodeURIComponent(shareId)}/status`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ item: id, status: st }),
+      credentials: "same-origin",
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+  } catch (err) {
+    if (stOf(id) === st) {
+      applyStatus(id, prev);
+      render();
+      paintStatus(id);
+    }
+    toast(`Không lưu được status: ${err.message || err}`);
+  }
+};
+
+// WebSocket realtime: snapshot khi nối (kể cả nối lại) + từng lần đổi từ mọi thiết bị.
+let ws = null;
+let wsRetry = 0;
+let wsTimer;
+let pingTimer;
+const setLive = (on) => {
+  $("#live").dataset.on = on ? "1" : "0";
+  $("#live").title = on ? "Status cập nhật realtime" : "Mất kết nối realtime — đang nối lại…";
+};
+const connectLive = () => {
+  clearTimeout(wsTimer);
+  if (ws && ws.readyState <= 1) return;
+  const sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/view/${encodeURIComponent(shareId)}/live`);
+  ws = sock;
+  sock.onopen = () => {
+    wsRetry = 0;
+    setLive(true);
+    clearInterval(pingTimer);
+    pingTimer = setInterval(() => sock.readyState === 1 && sock.send("ping"), 25000);
+  };
+  sock.onmessage = (e) => {
+    if (e.data === "pong") return;
+    let msg;
+    try {
+      msg = JSON.parse(e.data);
+    } catch {
+      return;
+    }
+    if (msg.type === "snapshot") {
+      statuses.clear();
+      for (const [id, st] of Object.entries(msg.statuses || {})) applyStatus(id, st);
+      render();
+      for (const cell of $("#grid").children) paintStatus(cell.dataset.id);
+      paintLbStatus();
+    } else if (msg.type === "set" && stOf(msg.item) !== msg.status) {
+      applyStatus(msg.item, msg.status);
+      render();
+      paintStatus(msg.item);
+    }
+  };
+  sock.onclose = () => {
+    if (ws !== sock) return;
+    clearInterval(pingTimer);
+    setLive(false);
+    wsTimer = setTimeout(connectLive, Math.min(30000, 1000 * 2 ** wsRetry++));
+  };
+};
+// Điện thoại tắt màn hình thường cắt socket → mở lại tab là nối ngay, nhận snapshot mới.
+document.addEventListener("visibilitychange", () => !document.hidden && connectLive());
+
+const menu = $("#st-menu");
+let menuFor = null;
+const closeMenu = () => {
+  menu.hidden = true;
+  menuFor = null;
+};
+const openMenu = (btn, id) => {
+  menuFor = id;
+  const st = stOf(id);
+  for (const b of menu.children) b.classList.toggle("on", b.dataset.st === st);
+  menu.hidden = false;
+  const r = btn.getBoundingClientRect();
+  const w = menu.offsetWidth;
+  const h = menu.offsetHeight;
+  menu.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
+  menu.style.top = `${r.bottom + 4 + h > innerHeight - 8 ? Math.max(8, r.top - h - 4) : r.bottom + 4}px`;
+};
+menu.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-st]");
+  if (b && menuFor) setStatus(menuFor, b.dataset.st);
+  closeMenu();
+});
+document.addEventListener("pointerdown", (e) => !menu.hidden && !menu.contains(e.target) && !e.target.closest(".cell .st") && closeMenu());
+window.addEventListener("scroll", () => !menu.hidden && closeMenu(), { passive: true });
+
+$("#lb-status").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-st]");
+  const id = $("#lb-stage").dataset.id;
+  if (b && id) setStatus(id, b.dataset.st);
+});
+
 // ---------------------------------------------------------------- load
 
 const showError = (msg) => {
@@ -357,6 +524,7 @@ const load = async () => {
   $("#lock").hidden = true;
   applyManifest(await res.json());
   schedulePoll();
+  connectLive();
 };
 
 const applyManifest = (m) => {
@@ -419,7 +587,7 @@ document.addEventListener("visibilitychange", () => !document.hidden && poll());
 
 const PREF_KEY = "eagle-view-share.prefs";
 const saveUi = () =>
-  localStorage.setItem(PREF_KEY, JSON.stringify({ sort: $("#sort").value, deep: $("#deep").checked, zoom: $("#zoom").value }));
+  localStorage.setItem(PREF_KEY, JSON.stringify({ sort: $("#sort").value, deep: $("#deep").checked, zoom: $("#zoom").value, stf: $("#stf").value }));
 const restoreUi = () => {
   try {
     const p = JSON.parse(localStorage.getItem(PREF_KEY) || "{}");
@@ -427,6 +595,7 @@ const restoreUi = () => {
     // Folder gốc không có item trực tiếp (chỉ có folder con) thì mặc định gộp folder con.
     $("#deep").checked = p.deep ?? !(M.root.items || []).length;
     if (p.zoom) $("#zoom").value = p.zoom;
+    if (p.stf && ST_LABEL[p.stf]) $("#stf").value = p.stf;
   } catch {
     /* prefs hỏng thì bỏ qua */
   }
@@ -442,7 +611,7 @@ $("#search").addEventListener("input", () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(render, 150);
 });
-for (const sel of ["#sort", "#deep"]) $(sel).addEventListener("change", () => (saveUi(), render()));
+for (const sel of ["#sort", "#deep", "#stf"]) $(sel).addEventListener("change", () => (saveUi(), render()));
 $("#zoom").addEventListener("input", () => (applyZoom(), saveUi()));
 matchMedia("(max-width: 600px)").addEventListener("change", applyZoom);
 
@@ -459,7 +628,14 @@ const openFromCell = (cell) => {
   lbPushed = true;
   writeHash({ f: readHash().f, i: cell.dataset.id });
 };
-$("#grid").addEventListener("click", (e) => openFromCell(e.target.closest(".cell")));
+$("#grid").addEventListener("click", (e) => {
+  const stBtn = e.target.closest(".st");
+  if (stBtn) {
+    const id = stBtn.closest(".cell").dataset.id;
+    return menuFor === id && !menu.hidden ? closeMenu() : openMenu(stBtn, id);
+  }
+  openFromCell(e.target.closest(".cell"));
+});
 // GIF phát khi rê chuột (chỉ thiết bị có chuột; cảm ứng không có hover thật).
 // Ảnh tĩnh giữ nguyên tới khi GIF tải xong rồi mới đổi, rời chuột thì về ảnh tĩnh.
 const canHover = matchMedia("(hover: hover) and (pointer: fine)");
@@ -484,7 +660,7 @@ $("#grid").addEventListener("mouseout", (e) => {
 });
 // load không nổi bọt → bắt ở capture phase.
 $("#grid").addEventListener("load", (e) => e.target.tagName === "IMG" && e.target.classList.add("ok"), true);
-$("#grid").addEventListener("keydown", (e) => e.key === "Enter" && openFromCell(e.target.closest(".cell")));
+$("#grid").addEventListener("keydown", (e) => e.key === "Enter" && !e.target.closest(".st") && openFromCell(e.target.closest(".cell")));
 
 $("#lb-close").addEventListener("click", () => closeLightbox());
 $("#lb-prev").addEventListener("click", () => step(-1));
@@ -515,6 +691,7 @@ $("#lb-stage").addEventListener("click", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !menu.hidden) return closeMenu();
   if ($("#lb").hidden) {
     if (e.key === "/" && document.activeElement !== $("#search")) (e.preventDefault(), $("#search").focus());
     return;
@@ -522,7 +699,10 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeLightbox();
   else if (e.key === "ArrowRight") step(1);
   else if (e.key === "ArrowLeft") step(-1);
-  else if (e.key === "i") {
+  else if (["1", "2", "3"].includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const id = $("#lb-stage").dataset.id;
+    if (id) setStatus(id, ["todo", "done", "hold"][Number(e.key) - 1]);
+  } else if (e.key === "i") {
     $("#lb-meta").hidden = !$("#lb-meta").hidden;
     refit();
   }

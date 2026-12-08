@@ -14,6 +14,7 @@
     <div class="row">
       <h1 id="title">Đang tải…</h1>
       <span id="count" class="muted"></span>
+      <span id="live" class="live" title="Status cập nhật realtime"></span>
     </div>
     <nav id="crumbs" aria-label="Folder"></nav>
     <div class="row tools">
@@ -25,6 +26,12 @@
         <option value="name-desc">Tên Z→A</option>
         <option value="size-desc">Dung lượng lớn</option>
         <option value="star-desc">Đánh giá</option>
+      </select>
+      <select id="stf" aria-label="Lọc theo status">
+        <option value="">Mọi status</option>
+        <option value="todo">Chưa làm</option>
+        <option value="done">Đã làm</option>
+        <option value="hold">Tạm hoãn</option>
       </select>
       <label class="check" title="Hiện cả item trong mọi folder con">
         <input id="deep" type="checkbox"> Gồm folder con
@@ -66,7 +73,19 @@
       <div id="lb-stage" class="lb-stage"></div>
       <button id="lb-next" class="lb-nav next" aria-label="Sau">›</button>
       <aside id="lb-meta" class="lb-meta" hidden></aside>
+      <div id="lb-stamp" class="stamp" hidden></div>
+    </div>
+    <div id="lb-status" class="lb-status" role="radiogroup" aria-label="Status">
+      <button data-st="todo" role="radio" title="Chưa làm (1)">Chưa làm</button>
+      <button data-st="done" role="radio" title="Đã làm (2)">Đã làm</button>
+      <button data-st="hold" role="radio" title="Tạm hoãn (3)">Tạm hoãn</button>
     </div>
   </div>
+  <div id="st-menu" class="st-menu" role="menu" hidden>
+    <button data-st="todo" role="menuitem">Chưa làm</button>
+    <button data-st="done" role="menuitem">Đã làm</button>
+    <button data-st="hold" role="menuitem">Tạm hoãn</button>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

@@ -21,6 +21,22 @@ Người xem ──▶ Worker eagle-view-share ──VPC service eagle-view-shar
   khẩu được băm PBKDF2 ở kho và kiểm tra bằng WebCrypto ở Worker; khi mở khoá, Worker
   cấp cookie HMAC 30 ngày. Đổi mật khẩu thì mọi cookie cũ mất hiệu lực.
 
+## Status quay/chụp
+
+Mỗi ảnh có một status: **Chưa làm** (xám, mặc định), **Đã làm** (xanh lá) và **Tạm
+hoãn** (vàng). Hai status sau hiện con dấu trên ảnh ở lưới và trong lightbox.
+
+- Đổi status: bấm chấm tròn ở góc ảnh trong lưới, hoặc dùng các nút ở cuối lightbox
+  (phím 1/2/3). Ô "Mọi status" lọc theo status và đếm số ảnh mỗi loại.
+- Lưu trong Durable Object `StatusRoom` (SQLite), một instance cho mỗi share, không
+  nằm trong manifest nên live sync của plugin không ghi đè. Ngừng share rồi share lại
+  folder thì có mã mới, nên status bắt đầu lại từ đầu.
+- Realtime: `GET /api/view/<id>/live` (WebSocket hibernation) gửi snapshot rồi mọi lần
+  đổi; `POST /api/view/<id>/status` `{ item, status }` để ghi. Chấm cạnh tiêu đề xanh
+  là đang nối realtime; mất mạng thì tự nối lại và nhận snapshot mới.
+- Ai mở được share (đã nhập mật khẩu nếu có) thì đổi được status. Muốn giới hạn người
+  sửa thì đặt mật khẩu cho share.
+
 ## Cache & độ trễ
 
 - **Manifest**: cache trong isolate 2 s, rồi Cache API của colo 3 s. Đổi, ngừng share

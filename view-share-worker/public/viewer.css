@@ -162,3 +162,68 @@ main { padding: 10px max(10px, env(safe-area-inset-right)) 40px max(10px, env(sa
   .lb-nav { display: none; }
   .lb-meta { position: absolute; inset: auto 0 0 0; width: auto; max-height: 50%; border-left: 0; border-top: 1px solid var(--line); }
 }
+
+/* ---------- status quay/chụp: Chưa làm (xám) · Đã làm (xanh lá) · Tạm hoãn (vàng) */
+:root { --st-todo: #8b8c94; --st-done: #22c55e; --st-hold: #facc15; }
+[data-st="todo"] { --st: var(--st-todo); }
+[data-st="done"] { --st: var(--st-done); }
+[data-st="hold"] { --st: var(--st-hold); }
+
+.live { width: 8px; height: 8px; border-radius: 50%; background: var(--st-todo); flex: none; }
+.live[data-on="1"] { background: var(--st-done); box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-done) 25%, transparent); }
+.live:not([data-on]) { display: none; }
+
+.cell { container-type: inline-size; }
+.cell[data-st="done"], .cell[data-st="hold"] { box-shadow: inset 0 0 0 3px var(--st); }
+.cell .st {
+  position: absolute; top: 4px; right: 4px; z-index: 2; width: 30px; height: 30px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; cursor: pointer; display: grid; place-items: center;
+}
+.cell .st::before {
+  content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--st);
+  border: 2px solid rgba(255, 255, 255, .9); box-shadow: 0 1px 4px rgba(0, 0, 0, .6);
+}
+.cell .st:focus-visible { outline: 2px solid var(--accent); }
+/* con dấu */
+.cell[data-st="done"]::after, .cell[data-st="hold"]::after, .stamp {
+  color: var(--st); border: .14em solid var(--st); border-radius: .25em; background: rgba(0, 0, 0, .35);
+  font-weight: 800; text-transform: uppercase; letter-spacing: .06em; line-height: 1.1; white-space: nowrap;
+  padding: .15em .45em; transform: rotate(-12deg); pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, .6);
+}
+.cell[data-st="done"]::after, .cell[data-st="hold"]::after {
+  position: absolute; left: 50%; top: 50%; z-index: 1; translate: -50% -50%;
+  font-size: clamp(9px, 11cqi, 24px);
+}
+.cell[data-st="done"]::after { content: "Đã làm"; }
+.cell[data-st="hold"]::after { content: "Tạm hoãn"; }
+
+.stamp { position: absolute; left: 18px; top: 18px; z-index: 3; font-size: clamp(18px, 4vw, 34px); }
+
+.lb-status {
+  display: flex; justify-content: center; gap: 8px; background: rgba(20, 20, 22, .92);
+  padding: 8px max(10px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+}
+.lb-status button {
+  flex: 0 1 140px; min-height: 40px; border-radius: 999px; cursor: pointer; font-weight: 600;
+  background: transparent; border: 2px solid var(--st); color: var(--text);
+}
+.lb-status button[aria-checked="true"] { background: var(--st); color: #111; }
+.lb-status button[data-st="todo"][aria-checked="true"] { color: #fff; }
+
+.st-menu {
+  position: fixed; z-index: 40; display: flex; flex-direction: column; min-width: 150px; padding: 4px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5);
+}
+.st-menu button {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 0; border-radius: 6px;
+  background: transparent; text-align: left; cursor: pointer;
+}
+.st-menu button::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: var(--st); }
+.st-menu button:hover { background: rgba(255, 255, 255, .08); }
+.st-menu button.on { font-weight: 700; }
+.st-menu button.on::after { content: "✓"; margin-left: auto; }
+
+.toast {
+  position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); translate: -50% 0; z-index: 50;
+  background: #3a1d1d; color: #fff; border: 1px solid var(--err); border-radius: 8px; padding: 8px 14px; max-width: 90vw;
+}

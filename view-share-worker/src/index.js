@@ -10,6 +10,10 @@
  *                                 204 nếu updatedAt === since)
  *   POST /api/view/:id/unlock   — { password } → cookie vs_<id>
  *   GET  /f/:id/<key>[?dl=1]    — file (Range, ETag; ?dl=1 = tải về với tên gốc)
+ *   GET  /api/view/:id/status   — { statuses: { itemId: "done"|"hold" } } (status quay/chụp)
+ *   POST /api/view/:id/status   — { item, status: "todo"|"done"|"hold" } → broadcast realtime
+ *   GET  /api/view/:id/live     — WebSocket: snapshot + mọi lần đổi status (DO StatusRoom)
+ *   Ai xem được share (đã mở khoá nếu có mật khẩu) thì đổi được status.
  *
  * Cache: share không mật khẩu → Cache API (caches.default) theo URL chuẩn, immutable
  * (key có version). Mọi request vẫn đọc manifest trước (cache isolate + colo, ≤ 5 s) và
@@ -20,6 +24,10 @@
  * Mật khẩu: PBKDF2-SHA256 (kho băm, Worker kiểm); cookie = HMAC(ADMIN_TOKEN, id:hash).
  * Dev local: STORE_URL (vd http://127.0.0.1:8791) trong .dev.vars thay cho binding.
  */
+
+import { StatusRoom, STATUSES } from "./status-room.js";
+
+export { StatusRoom };
 
 const SHARE_ID_RE = /^[A-Za-z0-9_-]{6,40}$/;
 const FILE_KEY_RE = /^i\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_.-]{1,64}\/(thumb|file|preview)\.[a-z0-9]{1,10}$/;
@@ -271,6 +279,31 @@ const handleView = async (req, env, parts) => {
     return json({ ok: true }, 200, {
       "set-cookie": `${cookieName(id)}=${value}; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax`,
     });
+  }
+
+  if (parts[1] === "status" || parts[1] === "live") {
+    if (!(await isUnlocked(req, env, id, m))) return fail(401, "cần mật khẩu");
+    const room = env.STATUS.get(env.STATUS.idFromName(id));
+    if (parts[1] === "live") {
+      if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail(426, "cần WebSocket");
+      return room.fetch(req);
+    }
+    if (req.method === "GET") return json({ statuses: await room.snapshot() });
+    if (req.method === "POST") {
+      // JSON bắt buộc → trang khác origin không gửi được (preflight CORS bị chặn).
+      if (!(req.headers.get("content-type") || "").includes("application/json")) return fail(415, "body phải là JSON");
+      let body;
+      try {
+        body = await req.json();
+      } catch {
+        return fail(400, "body phải là JSON { item, status }");
+      }
+      const item = String(body?.item || "");
+      if (!STATUSES.includes(body?.status)) return fail(400, `status phải là ${STATUSES.join("/")}`);
+      if (!m.items?.[item]) return fail(404, "không có item này trong share");
+      return json(await room.set(item, body.status));
+    }
+    return fail(405, "method không hỗ trợ");
   }
 
   if (parts.length === 1 && req.method === "GET") {
