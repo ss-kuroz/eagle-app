@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { webcrypto } from "node:crypto";
-import { createHandler, createNotifier, parseRange } from "../server.mjs";
+import { createHandler, parseRange } from "../server.mjs";
 import { createStore, hashPassword, verifyPassword } from "../lib/store.mjs";
 
 const TOKEN = "t".repeat(32);
@@ -111,7 +111,7 @@ test("auth, upload, range, manifest 409, prune, orphan, xoá", async () => {
   });
 });
 
-test("báo Worker khi manifest đổi / ngừng share", async () => {
+test("báo hub realtime khi manifest đổi / ngừng share", async () => {
   const calls = [];
   await withServer(
     async ({ call }) => {
@@ -127,23 +127,3 @@ test("báo Worker khi manifest đổi / ngừng share", async () => {
   );
 });
 
-test("createNotifier: POST bearer tới /api/notify/:id, lỗi mạng không ném", async () => {
-  const got = [];
-  const srv = createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      got.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(body) });
-      res.end("{}");
-    });
-  });
-  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  try {
-    await createNotifier(`http://127.0.0.1:${srv.address().port}/`, TOKEN)("ab cd", { updatedAt: 5 });
-    assert.deepEqual(got, [{ url: "/api/notify/ab%20cd", auth: `Bearer ${TOKEN}`, body: { updatedAt: 5 } }]);
-    await createNotifier("http://127.0.0.1:1", TOKEN, { timeoutMs: 500 })("x", {}); // không ném
-    createNotifier("", TOKEN)("x", {}); // không URL → bỏ qua
-  } finally {
-    srv.close();
-  }
-});

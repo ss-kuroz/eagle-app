@@ -9,9 +9,12 @@ qua Workers VPC service `eagle-view-share-store` (Cloudflare Tunnel → `127.0.0
 - Node 22, không dependency. `server.mjs` (HTTP) + `lib/store.mjs` (đĩa).
 - Nghe `127.0.0.1:8791` (cho VPC) và `<IP Tailscale>:8791` (cho plugin); không có cổng
   public. Mọi route cần `Authorization: Bearer <EAGLE_VIEW_SHARE_TOKEN>`.
-- Ghi manifest hoặc ngừng share xong, kho gọi `POST <NOTIFY_URL>/api/notify/<id>` (Bearer
-  token) để Worker đẩy realtime cho viewer đang mở. `NOTIFY_URL` lấy từ
-  `EAGLE_VIEW_SHARE_URL` trong root `.env` lúc deploy; báo lỗi chỉ ghi log, không chặn ghi.
+- **Realtime** (`lib/live.mjs` + `lib/ws.mjs`, WebSocket tự viết, không dependency): status
+  quay/chụp, Sync view và tin báo manifest đổi. Worker kiểm quyền xem rồi chuyển thẳng
+  socket của viewer vào `/internal/live/<id>` qua VPC; mọi tin nhắn chạy trên kuro. Status
+  và chủ sync lưu ở `shares/<id>/live.json` (xoá cùng share); lời xin làm chủ chỉ trong RAM.
+  Ghi manifest hoặc ngừng share thì hub báo ngay cho viewer đang mở share đó.
+- `POST /api/admin/shares/<id>/live/import` `{ statuses }`: nhập status (không ghi đè).
 - Dữ liệu ở `/var/lib/eagle-view-share/shares/<id>/{manifest.json,i/…}`, file đang upload
   ở `tmp/` (rename nguyên tử khi xong, file bỏ dở > 24 h bị dọn). Kho từ chối upload
   (507) khi đĩa trống < 5 GiB.

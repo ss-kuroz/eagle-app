@@ -10,15 +10,11 @@
  *                                 204 nếu updatedAt === since)
  *   POST /api/view/:id/unlock   — { password } → cookie vs_<id>
  *   GET  /f/:id/<key>[?dl=1]    — file (Range, ETag; ?dl=1 = tải về với tên gốc)
- *   GET  /api/view/:id/status   — { statuses: { itemId: "done"|"hold" } } (status quay/chụp)
- *   POST /api/view/:id/status   — { item, status: "todo"|"done"|"hold" } → broadcast realtime
- *   GET  /api/view/:id/live     — WebSocket: snapshot + mọi lần đổi status (DO StatusRoom)
- *   Ai xem được share (đã mở khoá nếu có mật khẩu) thì đổi được status.
  *   GET  /api/view/:id?since=&want=<updatedAt> — want: manifest cache cũ hơn thì đọc thẳng kho
- *
- * Kho gọi (Bearer ADMIN_TOKEN):
- *   POST /api/notify/:id        — { updatedAt } | { deleted: true }: manifest vừa đổi → xoá cache
- *                                 manifest + WebSocket { type: "manifest", … } cho viewer đang mở
+ *   GET  /api/view/:id/live     — WebSocket realtime (status quay/chụp, Sync view, báo manifest
+ *                                 đổi). Worker chỉ kiểm quyền xem rồi chuyển thẳng socket tới hub
+ *                                 trên kho (/internal/live/:id qua VPC): 1 request mỗi lần nối,
+ *                                 mọi tin nhắn sau đó chạy trên kuro, không qua Worker.
  *
  * Cache: share không mật khẩu → Cache API (caches.default) theo URL chuẩn, immutable
  * (key có version). Mọi request vẫn đọc manifest trước (cache isolate + colo, ≤ 5 s) và
@@ -29,10 +25,6 @@
  * Mật khẩu: PBKDF2-SHA256 (kho băm, Worker kiểm); cookie = HMAC(ADMIN_TOKEN, id:hash).
  * Dev local: STORE_URL (vd http://127.0.0.1:8791) trong .dev.vars thay cho binding.
  */
-
-import { StatusRoom, STATUSES } from "./status-room.js";
-
-export { StatusRoom };
 
 const SHARE_ID_RE = /^[A-Za-z0-9_-]{6,40}$/;
 const FILE_KEY_RE = /^i\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_.-]{1,64}\/(thumb|file|preview)\.[a-z0-9]{1,10}$/;
@@ -291,29 +283,13 @@ const handleView = async (req, env, parts) => {
     });
   }
 
-  if (parts[1] === "status" || parts[1] === "live") {
+  if (parts[1] === "live" && req.method === "GET") {
     if (!(await isUnlocked(req, env, id, m))) return fail(401, "cần mật khẩu");
-    const room = env.STATUS.get(env.STATUS.idFromName(id));
-    if (parts[1] === "live") {
-      if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail(426, "cần WebSocket");
-      return room.fetch(req);
-    }
-    if (req.method === "GET") return json({ statuses: await room.snapshot() });
-    if (req.method === "POST") {
-      // JSON bắt buộc → trang khác origin không gửi được (preflight CORS bị chặn).
-      if (!(req.headers.get("content-type") || "").includes("application/json")) return fail(415, "body phải là JSON");
-      let body;
-      try {
-        body = await req.json();
-      } catch {
-        return fail(400, "body phải là JSON { item, status }");
-      }
-      const item = String(body?.item || "");
-      if (!STATUSES.includes(body?.status)) return fail(400, `status phải là ${STATUSES.join("/")}`);
-      if (!m.items?.[item]) return fail(404, "không có item này trong share");
-      return json(await room.set(item, body.status));
-    }
-    return fail(405, "method không hỗ trợ");
+    if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail(426, "cần WebSocket");
+    const up = await storeFetch(env, `/internal/live/${encodeURIComponent(id)}`, { headers: { upgrade: "websocket" } });
+    if (up.status === 101 && up.webSocket) return up;
+    if (up.status === 404) return fail(404, "share không tồn tại");
+    throw new StoreDown(`kho không nhận WebSocket (HTTP ${up.status})`);
   }
 
   if (parts.length === 1 && req.method === "GET") {
@@ -326,31 +302,12 @@ const handleView = async (req, env, parts) => {
   return fail(404, "không có route này");
 };
 
-/** Kho báo manifest đổi (plugin vừa đồng bộ / ngừng share) → đẩy realtime cho viewer. */
-const handleNotify = async (req, env, id) => {
-  const auth = (req.headers.get("authorization") || "").replace(/^Bearer /, "");
-  if (!env.ADMIN_TOKEN || !safeEqual(auth, env.ADMIN_TOKEN)) return fail(401, "sai token");
-  if (!SHARE_ID_RE.test(id || "")) return fail(404, "share không tồn tại");
-  let body = {};
-  try {
-    body = await req.json();
-  } catch {
-    /* body rỗng = chỉ báo "có đổi" */
-  }
-  manifestCache.delete(id);
-  await caches.default.delete(manifestKey(id)).catch(() => {});
-  const info = body?.deleted ? { deleted: true } : { updatedAt: Number(body?.updatedAt) || Date.now() };
-  await env.STATUS.get(env.STATUS.idFromName(id)).manifestChanged(info);
-  return json({ ok: true });
-};
-
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     try {
       if (parts[0] === "api" && parts[1] === "view") return await handleView(req, env, parts.slice(2));
-      if (parts[0] === "api" && parts[1] === "notify" && parts.length === 3 && req.method === "POST") return await handleNotify(req, env, parts[2]);
       if (parts[0] === "f" && parts.length >= 3 && (req.method === "GET" || req.method === "HEAD")) {
         return await serveFile(req, env, ctx, parts[1], parts.slice(2).join("/"), url);
       }

@@ -14,8 +14,10 @@
   // Binding STORE (Workers VPC service tới kho) KHÔNG nằm ở đây: `npm run setup` sinh
   // wrangler.deploy.jsonc (gitignored) với service_id lấy từ EAGLE_VIEW_SHARE_VPC_SERVICE_ID.
   // Dev local dùng STORE_URL trong .dev.vars.
-  // Status quay/chụp: một StatusRoom (SQLite) mỗi share, WebSocket hibernation.
-  "durable_objects": { "bindings": [{ "name": "STATUS", "class_name": "StatusRoom" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["StatusRoom"] }],
+  // Realtime đã chuyển về hub trên kho (kuro); Durable Object StatusRoom cũ được xoá ở v2.
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["StatusRoom"] },
+    { "tag": "v2", "deleted_classes": ["StatusRoom"] }
+  ],
   "observability": { "enabled": true }
 }

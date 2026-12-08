@@ -5,13 +5,13 @@
  * folder, lưới ảnh justified và lightbox. Trạng thái nằm trên hash
  * (#f=<folderId>&i=<itemId>) để nút Back của điện thoại đóng lightbox / lên folder.
  *
- * Status quay/chụp (Chưa làm / Đã làm / Tạm hoãn): WebSocket /api/view/<id>/live nhận
- * snapshot + mọi lần đổi từ thiết bị khác; đổi status = POST /api/view/<id>/status
- * (cập nhật ngay trên máy này, lỗi thì trả lại như cũ).
+ * Realtime: WebSocket /api/view/<id>/live (Worker chuyển thẳng tới hub trên kho kuro):
+ * status quay/chụp (Chưa làm / Đã làm / Tạm hoãn — snapshot + mọi lần đổi, đổi bằng
+ * { type: "setStatus" }), Sync view và tin báo manifest đổi.
  *
  * Sync view (cùng WebSocket): người bấm "Sync view" đầu tiên làm chủ, gửi view của mình
  * (folder, ảnh đang mở, bộ lọc, vị trí cuộn); người bấm sau theo view đó. Người theo xin
- * làm chủ → chủ hiện tại đồng ý/từ chối realtime. Giao thức: src/status-room.js.
+ * làm chủ → chủ hiện tại đồng ý/từ chối realtime. Giao thức: view-share-store/lib/live.mjs.
  */
 
 const IMG = new Set(["jpg", "jpeg", "jfif", "png", "gif", "webp", "avif", "bmp", "svg", "ico", "apng"]);
@@ -509,28 +509,35 @@ const toast = (msg, kind = "err") => {
   toastTimer = setTimeout(() => (t.hidden = true), 3500);
 };
 
-const setStatus = async (id, st) => {
+// Đổi status qua WebSocket (hub trên kuro) — không tốn request Worker. Server xác nhận bằng
+// chính tin "set" broadcast; lỗi hoặc 8 s không phản hồi thì trả lại status cũ.
+const pendingSet = new Map(); // item → { prev, timer }
+
+const setStatus = (id, st) => {
   if (!M?.items[id] || stOf(id) === st) return;
-  const prev = stOf(id);
+  if (ws?.readyState !== 1) {
+    connectLive();
+    return toast("Đang mất kết nối realtime — thử lại sau giây lát.");
+  }
+  const prev = pendingSet.get(id)?.prev ?? stOf(id);
+  clearTimeout(pendingSet.get(id)?.timer);
+  pendingSet.set(id, { prev, timer: setTimeout(() => revertStatus(id, st, "không có phản hồi từ server"), 8000) });
   applyStatus(id, st);
   render(); // đếm + bộ lọc
   paintStatus(id);
-  try {
-    const res = await fetch(`/api/view/${encodeURIComponent(shareId)}/status`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ item: id, status: st }),
-      credentials: "same-origin",
-    });
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
-  } catch (err) {
-    if (stOf(id) === st) {
-      applyStatus(id, prev);
-      render();
-      paintStatus(id);
-    }
-    toast(`Không lưu được status: ${err.message || err}`);
+  wsSend({ type: "setStatus", item: id, status: st });
+};
+
+const revertStatus = (id, st, why) => {
+  const p = pendingSet.get(id);
+  pendingSet.delete(id);
+  if (p) clearTimeout(p.timer);
+  if (p && stOf(id) === st) {
+    applyStatus(id, p.prev);
+    render();
+    paintStatus(id);
   }
+  toast(`Không lưu được status: ${why}`);
 };
 
 // WebSocket realtime: snapshot khi nối (kể cả nối lại) + từng lần đổi từ mọi thiết bị.
@@ -570,6 +577,8 @@ const connectLive = () => {
       return;
     }
     if (msg.type === "snapshot") {
+      for (const p of pendingSet.values()) clearTimeout(p.timer);
+      pendingSet.clear();
       statuses.clear();
       for (const [id, st] of Object.entries(msg.statuses || {})) applyStatus(id, st);
       render();
@@ -606,8 +615,14 @@ const connectLive = () => {
       toast(msg.ok ? `${msg.by} đã đồng ý — bạn đang làm chủ sync view.` : msg.reason || `${msg.by} đã từ chối lời xin làm chủ.`, msg.ok ? "ok" : "info");
       paintSync();
     } else if (msg.type === "error") {
-      toast(msg.message);
+      if (msg.item && pendingSet.has(msg.item)) revertStatus(msg.item, stOf(msg.item), msg.message);
+      else toast(msg.message);
+    } else if (msg.type === "set" && pendingSet.has(msg.item) && stOf(msg.item) === msg.status) {
+      clearTimeout(pendingSet.get(msg.item).timer); // xác nhận lần đổi của chính mình
+      pendingSet.delete(msg.item);
     } else if (msg.type === "set" && stOf(msg.item) !== msg.status) {
+      clearTimeout(pendingSet.get(msg.item)?.timer); // người khác đổi sau mình → theo server
+      pendingSet.delete(msg.item);
       applyStatus(msg.item, msg.status);
       render();
       paintStatus(msg.item);

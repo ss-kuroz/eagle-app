@@ -14,20 +14,25 @@
  *   - Worker eagle-view-share đọc qua Workers VPC service (Cloudflare Tunnel → 127.0.0.1):
  *       GET      /internal/manifest/:id
  *       GET|HEAD /internal/file/:id/<key>         → Range/206/416, ETag/304, content-type theo đuôi
+ *   - Realtime (status quay/chụp, Sync view, báo manifest đổi — lib/live.mjs), Worker chuyển
+ *     thẳng WebSocket của viewer vào đây qua VPC (Upgrade: websocket):
+ *       GET      /internal/live/:id                → WebSocket (share phải tồn tại)
+ *       POST     /api/admin/shares/:id/live/import → { statuses } nhập status cũ (không ghi đè)
  *   - GET /health
  *
- * Báo realtime: ghi manifest / ngừng share xong thì POST <NOTIFY_URL>/api/notify/:id
- *   { updatedAt } | { deleted: true } (Bearer TOKEN) để Worker đẩy cho viewer đang mở qua
- *   WebSocket. Fire-and-forget, lỗi chỉ ghi log — viewer vẫn có vòng kiểm tra dự phòng.
+ * Ghi manifest / ngừng share xong thì hub realtime báo ngay { type: "manifest" } cho viewer
+ * đang mở share đó (trong process, không qua Worker).
  *
- * Env: TOKEN (bắt buộc, ≥ 24 ký tự), NOTIFY_URL (URL Worker; trống = không báo), STORE_ROOT (/var/lib/eagle-view-share), PORT (8791),
+ * Env: TOKEN (bắt buộc, ≥ 24 ký tự), STORE_ROOT (/var/lib/eagle-view-share), PORT (8791),
  *      HOSTS (danh sách bind, mặc định "127.0.0.1"; trên server thêm IP Tailscale),
  *      MIN_FREE_BYTES (5 GiB). Bind lỗi (vd. tailscale0 chưa lên) thì thử lại mỗi 10 s.
  */
 import { createServer } from "node:http";
 import { createReadStream } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
-import { createStore, HttpError, MANIFEST_VERSION } from "./lib/store.mjs";
+import { createStore, HttpError, MANIFEST_VERSION, SHARE_ID_RE } from "./lib/store.mjs";
+import { acceptWebSocket } from "./lib/ws.mjs";
+import { createLive } from "./lib/live.mjs";
 
 const MIME = {
   jpg: "image/jpeg", jpeg: "image/jpeg", jfif: "image/jpeg", png: "image/png", gif: "image/gif",
@@ -113,22 +118,28 @@ const serveFile = async (store, req, res, id, key) => {
   stream.pipe(res);
 };
 
-/** notify(id, info) gọi Worker báo manifest đổi; không bao giờ ném lỗi. */
-export const createNotifier = (baseUrl, token, { timeoutMs = 5000 } = {}) => {
-  if (!baseUrl) return () => {};
-  const base = baseUrl.replace(/\/+$/, "");
-  return (id, info) =>
-    fetch(`${base}/api/notify/${encodeURIComponent(id)}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(info),
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-      .then((r) => r.ok || console.error(`notify ${id}: HTTP ${r.status}`))
-      .catch((err) => console.error(`notify ${id}: ${err.message || err}`));
+/** Upgrade → WebSocket realtime của một share (chỉ Worker gọi, cùng bearer token). */
+export const createUpgradeHandler = ({ store, token, live }) => async (req, socket, head) => {
+  const reject = (status, text) => socket.end(`HTTP/1.1 ${status} ${text}
+Connection: close
+Content-Length: 0
+
+`);
+  try {
+    const parts = new URL(req.url, "http://store").pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    if (parts[0] !== "internal" || parts[1] !== "live" || parts.length !== 3) return reject(404, "Not Found");
+    if (!bearerOk(req, token)) return reject(401, "Unauthorized");
+    const id = parts[2];
+    if (!SHARE_ID_RE.test(id) || !(await store.getManifest(id))) return reject(404, "Not Found");
+    const conn = acceptWebSocket(req, socket, head);
+    if (conn) await live.join(id, conn);
+  } catch (err) {
+    console.error("upgrade:", err);
+    socket.destroy();
+  }
 };
 
-export const createHandler = ({ store, token, log = false, notify = () => {} }) => async (req, res) => {
+export const createHandler = ({ store, token, log = false, notify = () => {}, live = null }) => async (req, res) => {
   const url = new URL(req.url, "http://store");
   if (log && !url.pathname.startsWith("/internal/")) {
     // Log gọn các lệnh admin (không log /internal: Worker đọc rất nhiều; không bao giờ log token).
@@ -183,6 +194,11 @@ export const createHandler = ({ store, token, log = false, notify = () => {} }) 
       notify(id, { updatedAt: r.updatedAt });
       return json(res, 200, r);
     }
+    if (p[2] === "live" && p[3] === "import" && p.length === 4 && req.method === "POST") {
+      if (!live) throw new HttpError(404, "realtime chưa bật");
+      if (!(await store.getManifest(id))) throw new HttpError(404, "chưa có share này");
+      return json(res, 200, { ok: true, imported: await live.importStatuses(id, (await readJson(req)).statuses) });
+    }
     if (p[2] === "prune" && p.length === 3 && req.method === "POST") return json(res, 200, { ok: true, deleted: await store.prune(id) });
     throw new HttpError(404, "không có route admin này");
   } catch (err) {
@@ -195,8 +211,9 @@ export const createHandler = ({ store, token, log = false, notify = () => {} }) 
   }
 };
 
-const listenWithRetry = (handler, host, port) => {
+const listenWithRetry = (handler, host, port, onUpgrade) => {
   const server = createServer(handler);
+  if (onUpgrade) server.on("upgrade", onUpgrade);
   server.requestTimeout = 0; // upload file lớn qua LAN có thể lâu
   server.headersTimeout = 60000;
   server.on("error", (err) => {
@@ -216,10 +233,13 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
   const store = createStore(process.env.STORE_ROOT || "/var/lib/eagle-view-share", {
     minFreeBytes: Number(process.env.MIN_FREE_BYTES || 5 * 1024 ** 3),
   });
-  const notify = createNotifier(process.env.NOTIFY_URL || "", token);
-  const handler = createHandler({ store, token, log: process.env.ACCESS_LOG !== "0", notify });
+  const storeRoot = process.env.STORE_ROOT || "/var/lib/eagle-view-share";
+  const live = createLive({ root: storeRoot, getManifest: (id) => store.getManifest(id) });
+  const notify = (id, info) => live.manifestChanged(id, info);
+  const handler = createHandler({ store, token, log: process.env.ACCESS_LOG !== "0", notify, live });
+  const onUpgrade = createUpgradeHandler({ store, token, live });
   const port = Number(process.env.PORT || 8791);
-  const servers = (process.env.HOSTS || "127.0.0.1").split(",").map((h) => h.trim()).filter(Boolean).map((h) => listenWithRetry(handler, h, port));
+  const servers = (process.env.HOSTS || "127.0.0.1").split(",").map((h) => h.trim()).filter(Boolean).map((h) => listenWithRetry(handler, h, port, onUpgrade));
   setInterval(() => store.cleanTmp().catch((e) => console.error(e)), 3600 * 1000).unref();
   const stop = () => {
     for (const s of servers) s.close();

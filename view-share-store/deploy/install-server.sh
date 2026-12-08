@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # install-server.sh — cài/cập nhật eagle-view-share-store trên server (chạy bằng root).
-# Gọi bởi scripts/deploy.mjs: bundle đã được scp vào $1; STDIN dòng 1 = TOKEN (không qua argv),
-# dòng 2 = NOTIFY_URL (URL Worker để báo manifest đổi; trống = không báo).
+# Gọi bởi scripts/deploy.mjs: bundle đã được scp vào $1; TOKEN đọc từ STDIN (không qua argv).
 # Idempotent; chỉ restart khi code/unit/env đổi (hoặc FORCE_RESTART=1). In JSON health ở cuối.
 set -euo pipefail
 
@@ -12,7 +11,6 @@ ENVF=/etc/eagle-view-share-store.env
 TS_IP="$(ip -4 -o addr show tailscale0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)"
 
 IFS= read -r TOKEN
-IFS= read -r NOTIFY_URL || true
 if [ "${#TOKEN}" -lt 24 ]; then echo "install: TOKEN thiếu/ngắn" >&2; exit 1; fi
 command -v node >/dev/null || { echo "install: thiếu node" >&2; exit 1; }
 [ -n "$TS_IP" ] || { echo "install: không thấy IP tailscale0" >&2; exit 1; }
@@ -29,8 +27,8 @@ fi
 if ! cmp -s "$SRC/eagle-view-share-store.service" "$UNIT"; then
   install -m 644 "$SRC/eagle-view-share-store.service" "$UNIT"; systemctl daemon-reload; changed=1
 fi
-NEWENV="$(printf 'TOKEN=%s\nHOSTS=127.0.0.1,%s\nNOTIFY_URL=%s\n' "$TOKEN" "$TS_IP" "$NOTIFY_URL")"
-# giữ các dòng tuỳ chọn khác (vd MIN_FREE_BYTES)
+NEWENV="$(printf 'TOKEN=%s\nHOSTS=127.0.0.1,%s\n' "$TOKEN" "$TS_IP")"
+# giữ các dòng tuỳ chọn khác (vd MIN_FREE_BYTES); NOTIFY_URL cũ (bản báo qua Worker) bị bỏ
 EXTRA="$( [ -f "$ENVF" ] && grep -vE '^(TOKEN|HOSTS|NOTIFY_URL)=' "$ENVF" || true)"
 [ -n "$EXTRA" ] && NEWENV="$NEWENV"$'\n'"$EXTRA"
 if [ ! -f "$ENVF" ] || [ "$(cat "$ENVF")" != "$NEWENV" ]; then

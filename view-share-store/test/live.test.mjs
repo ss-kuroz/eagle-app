@@ -1,0 +1,164 @@
+/** Test realtime trên kho: WebSocket thật qua createUpgradeHandler, nhiều client. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHandler, createUpgradeHandler } from "../server.mjs";
+import { createStore } from "../lib/store.mjs";
+import { createLive } from "../lib/live.mjs";
+
+const TOKEN = "t".repeat(32);
+const ID = "share01";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const setup = async ({ leaderGraceMs = 200 } = {}) => {
+  const root = mkdtempSync(join(tmpdir(), "vsl-"));
+  const store = createStore(root, { minFreeBytes: 0 });
+  const live = createLive({ root, getManifest: (id) => store.getManifest(id), leaderGraceMs });
+  const notify = (id, info) => live.manifestChanged(id, info);
+  const server = createServer(createHandler({ store, token: TOKEN, notify, live }));
+  server.on("upgrade", createUpgradeHandler({ store, token: TOKEN, live }));
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `127.0.0.1:${server.address().port}`;
+  const admin = (method, path, body) =>
+    fetch(`http://${base}${path}`, { method, body: body && JSON.stringify(body), headers: { authorization: `Bearer ${TOKEN}` } });
+  const putManifest = (title = "t") =>
+    admin("PUT", `/api/admin/shares/${ID}/manifest`, { title, root: { id: "R", name: "R", items: ["A", "B"], children: [] }, items: { A: { name: "a", ext: "png" }, B: { name: "b", ext: "png" } } });
+  // Client WebSocket của Node không đặt được header → test qua một upgrade handler bọc thêm token.
+  const client = (id = ID) =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://${base}/internal/live/${id}?t=1`);
+      const msgs = [];
+      ws.onmessage = (e) => msgs.push(e.data === "pong" ? "pong" : JSON.parse(e.data));
+      ws.onopen = () => resolve({ ws, msgs, send: (o) => ws.send(typeof o === "string" ? o : JSON.stringify(o)), last: (t) => msgs.filter((m) => m.type === t).at(-1) });
+      ws.onerror = () => reject(new Error("ws lỗi"));
+    });
+  return { root, store, live, server, admin, putManifest, client, close: () => (server.closeAllConnections(), server.close(), rmSync(root, { recursive: true, force: true })) };
+};
+
+// WebSocket của Node không gửi Authorization → test chèn header bằng cách vá req trước handler.
+const withAuth = (server) => {
+  const [h] = server.listeners("upgrade");
+  server.removeAllListeners("upgrade");
+  server.on("upgrade", (req, socket, head) => {
+    if (req.url.includes("?t=1")) req.headers.authorization = `Bearer ${TOKEN}`;
+    h(req, socket, head);
+  });
+};
+
+test("upgrade: sai token / share không tồn tại bị từ chối", async () => {
+  const s = await setup();
+  try {
+    await s.putManifest();
+    await assert.rejects(new Promise((res, rej) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${s.server.address().port}/internal/live/${ID}`);
+      ws.onopen = res;
+      ws.onerror = () => rej(new Error("401"));
+    }));
+    withAuth(s.server);
+    await assert.rejects(s.client("nope0000"));
+  } finally {
+    s.close();
+  }
+});
+
+test("status realtime + lưu bền + báo manifest + ngừng share", async () => {
+  const s = await setup();
+  withAuth(s.server);
+  try {
+    await s.putManifest();
+    const a = await s.client();
+    const b = await s.client();
+    await sleep(50);
+    assert.deepEqual(a.msgs[0].statuses, {});
+    a.send({ type: "setStatus", item: "A", status: "done" });
+    a.send({ type: "setStatus", item: "NOPE", status: "done" });
+    a.send({ type: "setStatus", item: "B", status: "bogus" });
+    a.send("ping");
+    await sleep(100);
+    assert.equal(b.last("set").item, "A");
+    assert.equal(b.last("set").status, "done");
+    assert.equal(a.msgs.filter((m) => m.type === "error").length, 2);
+    assert.ok(a.msgs.includes("pong"));
+    await sleep(400); // debounce lưu
+    assert.deepEqual(JSON.parse(readFileSync(join(s.root, "shares", ID, "live.json"), "utf8")).statuses, { A: "done" });
+    // client mới nhận snapshot có status
+    const c = await s.client();
+    await sleep(50);
+    assert.deepEqual(c.msgs[0].statuses, { A: "done" });
+    // plugin ghi manifest → mọi client nhận tin báo
+    const r = await (await s.putManifest("t2")).json();
+    await sleep(50);
+    assert.equal(b.last("manifest").updatedAt, r.updatedAt);
+    // nhập status cũ: không ghi đè
+    const imp = await (await s.admin("POST", `/api/admin/shares/${ID}/live/import`, { statuses: { A: "hold", B: "hold" } })).json();
+    assert.equal(imp.imported, 1);
+    await sleep(50);
+    assert.deepEqual(c.last("snapshot").statuses, { A: "done", B: "hold" });
+    // ngừng share → báo deleted, live.json đi cùng thư mục
+    await s.admin("DELETE", `/api/admin/shares/${ID}`);
+    await sleep(400);
+    assert.deepEqual(a.last("manifest"), { type: "manifest", deleted: true });
+    assert.equal(existsSync(join(s.root, "shares", ID, "live.json")), false);
+    for (const x of [a, b, c]) x.ws.close();
+  } finally {
+    s.close();
+  }
+});
+
+test("sync view: lead, follow, view, xin/từ chối/đồng ý, chủ rời", async () => {
+  const s = await setup({ leaderGraceMs: 200 });
+  withAuth(s.server);
+  try {
+    await s.putManifest();
+    const [a, b, c] = [await s.client(), await s.client(), await s.client()];
+    a.send({ type: "hello", id: "aaaaaa01", name: "An" });
+    b.send({ type: "hello", id: "bbbbbb01", name: "Bình" });
+    c.send({ type: "hello", id: "cccccc01", name: "Chi" });
+    await sleep(50);
+    a.send({ type: "lead" });
+    await sleep(50);
+    b.send({ type: "lead" }); // đã có chủ
+    b.send({ type: "follow", on: true });
+    c.send({ type: "follow", on: true });
+    await sleep(50);
+    assert.match(b.last("error").message, /An đang làm chủ/);
+    assert.equal(a.last("sync").sync.followers, 2);
+    a.send({ type: "view", view: { f: "R", i: "A" } });
+    b.send({ type: "view", view: { f: "X" } }); // không phải chủ → bỏ qua
+    await sleep(50);
+    assert.deepEqual(c.last("view").view, { f: "R", i: "A" });
+    assert.equal(a.last("view"), undefined);
+    // B xin → A từ chối
+    b.send({ type: "request" });
+    await sleep(50);
+    const req1 = a.last("request");
+    assert.equal(req1.from.name, "Bình");
+    assert.equal(b.last("requestSent").to, "An");
+    a.send({ type: "answer", reqId: req1.reqId, ok: false });
+    await sleep(50);
+    assert.equal(b.last("answer").ok, false);
+    // C xin → A đồng ý: C làm chủ, A tự theo; lời xin của B (nếu có) bị huỷ
+    c.send({ type: "request" });
+    await sleep(50);
+    a.send({ type: "answer", reqId: a.last("request").reqId, ok: true });
+    await sleep(50);
+    assert.equal(c.last("answer").ok, true);
+    const st = b.last("sync");
+    assert.equal(st.sync.leader.name, "Chi");
+    assert.deepEqual(st.handover, { from: "An", to: "Chi" });
+    assert.equal(st.sync.followers, 2); // A + B
+    // chủ rời → hết ân hạn thì kết thúc
+    c.ws.close();
+    await sleep(80);
+    assert.equal(a.last("sync").sync.online, false);
+    await sleep(300);
+    assert.equal(a.last("sync").sync.leader, null);
+    assert.match(a.last("sync").ended, /Chi đã rời/);
+    for (const x of [a, b]) x.ws.close();
+  } finally {
+    s.close();
+  }
+});

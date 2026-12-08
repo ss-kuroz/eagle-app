@@ -30,12 +30,13 @@ lightbox.
 - Đổi status: bấm chấm tròn ở góc ảnh trong lưới, hoặc dùng các nút ở cuối lightbox
   (phím 1/2/3). Hàng nút "Tất cả · Chưa làm · Đã làm · Tạm hoãn" dưới ô tìm kiếm lọc
   theo status và đếm số ảnh mỗi loại (bấm lại nút đang chọn để bỏ lọc).
-- Lưu trong Durable Object `StatusRoom` (SQLite), một instance cho mỗi share, không
-  nằm trong manifest nên live sync của plugin không ghi đè. Ngừng share rồi share lại
+- Lưu trên kuro (`shares/<id>/live.json` của kho, xem `../view-share-store`), không nằm
+  trong manifest nên live sync của plugin không ghi đè. Ngừng share rồi share lại
   folder thì có mã mới, nên status bắt đầu lại từ đầu.
-- Realtime: `GET /api/view/<id>/live` (WebSocket hibernation) gửi snapshot rồi mọi lần
-  đổi; `POST /api/view/<id>/status` `{ item, status }` để ghi. Chấm cạnh tiêu đề xanh
-  là đang nối realtime; mất mạng thì tự nối lại và nhận snapshot mới.
+- Realtime: `GET /api/view/<id>/live` — Worker kiểm quyền xem rồi chuyển thẳng WebSocket
+  tới hub trên kho qua VPC (1 request Worker mỗi lần nối; mọi tin nhắn sau đó chạy trên
+  kuro). Đổi status cũng đi qua WebSocket. Chấm cạnh tiêu đề xanh là đang nối realtime;
+  mất mạng thì tự nối lại và nhận snapshot mới.
 - Ai mở được share (đã nhập mật khẩu nếu có) thì đổi được status. Muốn giới hạn người
   sửa thì đặt mật khẩu cho share.
 
@@ -58,13 +59,13 @@ kiếm và ảnh đang ở đầu màn hình khi cuộn.
   chủ mới.
 - Chủ reload hay mất mạng được giữ quyền 20 s; quá hạn thì sync kết thúc. Chủ bấm
   **Dừng sync** cũng kết thúc cho mọi người.
-- Chạy trên cùng WebSocket và Durable Object `StatusRoom` với status; giao thức ghi ở đầu
-  `src/status-room.js`.
+- Chạy trên cùng WebSocket với status (hub trên kuro); giao thức ghi ở đầu
+  `../view-share-store/lib/live.mjs`.
 
 ## Cache & độ trễ
 
-- **Manifest đổi** (plugin đồng bộ, ngừng share, đặt mật khẩu): kho gọi `/api/notify/<id>`,
-  Worker xoá cache manifest và đẩy `{ type: "manifest" }` qua WebSocket; viewer tải lại với
+- **Manifest đổi** (plugin đồng bộ, ngừng share, đặt mật khẩu): hub realtime trên kho đẩy
+  `{ type: "manifest" }` qua WebSocket (không request Worker nào); viewer tải lại với
   `?want=<updatedAt>` để bỏ qua cache cũ (thực đo local ~0,1 s). Viewer chỉ còn hỏi
   `?since=` làm dự phòng: 5 phút khi đang nối realtime, 15 s khi mất kết nối.
 - **Manifest**: cache trong isolate 2 s, rồi Cache API của colo 3 s. Không có tin báo thì
