@@ -144,9 +144,12 @@ export const createHandler = ({ store, token, log = false, notify = () => {}, li
   if (log && !url.pathname.startsWith("/internal/")) {
     // Log gọn các lệnh admin (không log /internal: Worker đọc rất nhiều; không bao giờ log token).
     const t0 = Date.now();
-    res.on("finish", () =>
-      console.log(`${req.socket.remoteAddress} ${req.method} ${url.pathname} ${res.statusCode} ${Date.now() - t0}ms`),
-    );
+    // Bỏ các lần hỏi định kỳ của plugin thành công (danh sách share mỗi 15 s, ghi chú mỗi vài giây).
+    const poll = req.method === "GET" && /^\/api\/admin\/(ping|shares|shares\/[^/]+\/notes)$/.test(url.pathname);
+    res.on("finish", () => {
+      if (poll && res.statusCode === 200) return;
+      console.log(`${req.socket.remoteAddress} ${req.method} ${url.pathname} ${res.statusCode} ${Date.now() - t0}ms`);
+    });
   }
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   try {

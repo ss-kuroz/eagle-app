@@ -7,11 +7,12 @@
  *                    intervalMs }) → { setShares(list), tick(), start(), stop(),
  *                                      resetLibrary(), state() }
  *
- * Mỗi `intervalMs` (mặc định 15 s): chụp snapshot các folder đang theo dõi (chỉ share
- * của library đang mở), băm (es.signature). Lần đầu sau khi mở Eagle luôn đồng bộ một
- * lần (bắt kịp thay đổi lúc Eagle tắt). Sau đó chỉ publish khi chữ ký đổi VÀ giữ nguyên
- * qua hai lượt liên tiếp — tránh upload dở khi đang import/sửa hàng loạt. Publish chạy
- * qua withLock để không đụng publish tay. Lỗi giữ lại theo share, không dừng vòng lặp.
+ * Mỗi `intervalMs` (mặc định 3 s, tự giãn khi chụp snapshot chậm — folder lớn): chụp
+ * snapshot các folder đang theo dõi (chỉ share của library đang mở), băm (es.signature).
+ * Lần đầu sau khi mở Eagle, hoặc share mới xuất hiện, đồng bộ ngay (bắt kịp thay đổi lúc
+ * Eagle tắt). Sau đó publish khi chữ ký đổi VÀ giữ nguyên qua hai lượt liên tiếp (~3–6 s)
+ * — tránh upload dở khi đang import/sửa hàng loạt. Publish chạy qua withLock để không
+ * đụng publish tay. Lỗi giữ lại theo share và thử lại ở lượt sau, không dừng vòng lặp.
  *
  * Ghi chú web → Eagle: mỗi lượt, với MỌI share của library đang mở (kể cả không bật live
  * sync), lấy ghi chú người xem sửa trên web (api.notes), ghi vào annotation của item rồi
@@ -20,7 +21,7 @@
  */
 "use strict";
 
-const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, onState = () => {}, intervalMs = 15000 }) => {
+const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, onState = () => {}, intervalMs = 3000 }) => {
   let watched = []; // share đang theo dõi
   let local = []; // mọi share của library đang mở (nhận ghi chú từ web)
   let noteError = null; // lỗi ghi chú gần nhất (hiện trong trạng thái)
@@ -28,7 +29,9 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
   const pending = new Map(); // shareId → chữ ký thấy ở lượt trước (chờ ổn định)
   const status = new Map(); // shareId → { at, ok, msg, syncing }
   let timer = null;
+  let running = false;
   let ticking = false;
+  let cost = 0; // thời gian chụp snapshot + đọc ghi chú của lượt trước (ms)
 
   const state = () => ({ watched: watched.map((s) => s.id), status: new Map(status), noteError });
   const emit = () => onState(state());
@@ -37,7 +40,10 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
 
   const setShares = (list) => {
     local = list.filter((s) => !s.orphan && s.source?.folderId && libMatch(s));
+    const before = new Set(watched.map((s) => s.id));
     watched = list.filter((s) => !s.orphan && s.options?.liveSync && s.source?.folderId && libMatch(s));
+    // Share vừa bật live sync (từ plugin khác / máy khác) → chạy lượt ngay, không chờ.
+    if (running && watched.some((s) => !before.has(s.id))) schedule(0);
     const ids = new Set(watched.map((s) => s.id));
     for (const m of [published, pending, status]) for (const k of [...m.keys()]) if (!ids.has(k)) m.delete(k);
     emit();
@@ -93,6 +99,8 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
     const api = getApi();
     if (ticking || !api || (!watched.length && !local.length)) return;
     ticking = true;
+    const t0 = Date.now();
+    let publishMs = 0;
     try {
       const errs = [];
       for (const share of [...local]) {
@@ -107,27 +115,45 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
         emit();
       }
       for (const share of [...watched]) {
+        const p0 = Date.now();
         try {
           await syncOne(share, api);
         } catch (err) {
           status.set(share.id, { at: Date.now(), ok: false, syncing: false, msg: err.message });
           emit();
         }
+        if (status.get(share.id)?.at >= p0) publishMs += Date.now() - p0; // lượt có publish
       }
     } finally {
       ticking = false;
+      cost = Math.max(0, Date.now() - t0 - publishMs);
     }
   };
+
+  // Lượt kế tiếp sau khi lượt trước xong; folder lớn (snapshot chậm) thì giãn ra ≥ 4× thời gian chụp.
+  function schedule(delay) {
+    clearTimeout(timer);
+    if (!running) return;
+    timer = setTimeout(async () => {
+      try {
+        await tick();
+      } finally {
+        schedule(Math.max(intervalMs, cost * 4));
+      }
+    }, delay);
+  }
 
   return {
     setShares,
     tick,
     start: () => {
-      if (!timer) timer = setInterval(tick, intervalMs);
-      tick();
+      if (running) return;
+      running = true;
+      schedule(0);
     },
     stop: () => {
-      clearInterval(timer);
+      running = false;
+      clearTimeout(timer);
       timer = null;
     },
     /** Đổi library: quên mọi chữ ký (share được lọc lại ở setShares). */

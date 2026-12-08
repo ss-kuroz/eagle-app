@@ -54,7 +54,7 @@ Ghi chú của một item chính là ô **annotation** của item đó trong Eag
   kiếm tìm cả trong ghi chú.
 - Sửa trên web đi qua WebSocket tới kuro, mọi thiết bị đang xem thấy ngay. Kho giữ bản
   sửa như một lớp phủ lên annotation trong manifest (`notes` trong `live.json`).
-- Plugin **View Share** (chạy nền trong Eagle) mỗi 15 s lấy các ghi chú chưa vào Eagle
+- Plugin **View Share** (chạy nền trong Eagle) mỗi ~3 s lấy các ghi chú chưa vào Eagle
   (`GET /api/admin/shares/<id>/notes`) của mọi share thuộc library đang mở, ghi vào
   annotation rồi xác nhận (`POST …/notes/ack`). Dòng dưới ghi chú cho biết trạng thái:
   "chờ ghi vào Eagle" (Eagle chưa mở) → "đã vào Eagle" → "từ Eagle" khi live sync đã
@@ -91,6 +91,10 @@ kiếm và ảnh đang ở đầu màn hình khi cuộn.
 
 ## Cache & độ trễ
 
+- **Sửa trong Eagle → web**: plugin View Share chạy nền chụp folder mỗi ~3 s (folder lớn
+  thì tự giãn), publish khi thay đổi giữ nguyên qua hai lượt, nên thường lên web sau
+  ~3–6 s cộng thời gian upload file mới. Share vừa bật live sync từ plugin View Share
+  Folder được nhận sau ≤ 15 s (lần làm mới danh sách share).
 - **Manifest đổi** (plugin đồng bộ, ngừng share, đặt mật khẩu): hub realtime trên kho đẩy
   `{ type: "manifest" }` qua WebSocket (không request Worker nào); viewer tải lại với
   `?want=<updatedAt>` để bỏ qua cache cũ (thực đo local ~0,1 s). Viewer chỉ còn hỏi

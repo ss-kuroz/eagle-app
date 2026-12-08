@@ -16,7 +16,7 @@
 const path = require("node:path");
 
 const POLL_FOLDER_MS = 1000;
-const REFRESH_LIST_MS = 60000;
+const REFRESH_LIST_MS = 15000; // thấy share mới bật live sync (từ plugin View Share Folder) sau ≤ 15 s
 
 let pub = null; // js/publish.js
 let es = null; // js/eagle-share.js
