@@ -352,12 +352,12 @@ const renderLiveState = (state) => {
   const noteErr = state?.noteError;
   const pill = $("#live-state");
   pill.textContent = n
-    ? `Live sync: ${n} folder${errs ? ` · ${errs} lỗi` : ""}${noteErr ? " · lỗi ghi chú" : ""}`
-    : `Live sync: chưa có folder${noteErr ? " · lỗi ghi chú" : ""}`;
+    ? `Live sync: ${n} folder${errs ? ` · ${errs} lỗi` : ""}${noteErr ? " · lỗi web → Eagle" : ""}`
+    : `Live sync: chưa có folder${noteErr ? " · lỗi web → Eagle" : ""}`;
   pill.className = `pill ${errs || noteErr ? "err" : n ? "live" : ""}`;
   // Rê chuột vào pill để xem lỗi cụ thể (tên share: nội dung lỗi).
   const nameOf = (id) => shares.find((s) => s.id === id)?.title || id;
-  pill.title = [...failed.map(([id, x]) => `${nameOf(id)}: ${x.msg}`), noteErr ? `Ghi chú web → Eagle: ${noteErr}` : ""].filter(Boolean).join("\n");
+  pill.title = [...failed.map(([id, x]) => `${nameOf(id)}: ${x.msg}`), noteErr ? `Ghi chú/status web → Eagle: ${noteErr}` : ""].filter(Boolean).join("\n");
   if (visible) renderShares();
 };
 

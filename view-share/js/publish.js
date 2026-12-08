@@ -363,6 +363,12 @@ const createApi = ({ baseUrl, publicUrl, token }) => {
     remove: async (id, signal) => (await call("DELETE", sp(id), { signal })).data,
     /** Ghi chú sửa trên web chưa vào Eagle → [{ item, text, at }] (share không còn → []). */
     notes: async (id, signal) => (await call("GET", `${sp(id)}/notes`, { signal, okStatuses: [404] })).data?.notes || [],
+    /** Ghi chú + status sửa trên web chưa vào Eagle → { notes: [...], statuses: [{ item, status, at }] }. */
+    eagleSync: async (id, signal) =>
+      (await call("GET", `${sp(id)}/eagle-sync`, { signal, okStatuses: [404] })).data || { notes: [], statuses: [] },
+    /** body: { notes: [acks], statuses: [{ item, at, ok }] }. */
+    ackEagleSync: async (id, body, signal) =>
+      (await call("POST", `${sp(id)}/eagle-sync/ack`, { body: JSON.stringify(body), type: "application/json", signal })).data,
     /** acks: [{ item, at, ok }] — ok=false khi item không còn trong Eagle. */
     ackNotes: async (id, acks, signal) =>
       (await call("POST", `${sp(id)}/notes/ack`, { body: JSON.stringify({ acks }), type: "application/json", signal })).data,

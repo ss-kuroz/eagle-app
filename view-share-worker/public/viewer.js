@@ -550,19 +550,45 @@ const revertStatus = (id, st, why) => {
 
 const noteTag = (id) => {
   const t = noteOf(id);
-  if (!t) return "";
   const n = notes.get(id);
-  return `<span class="nt" ${n && !n.applied ? "data-pending" : ""} title="${esc(t.slice(0, 300))}">✎</span>`;
+  if (!t && !n?.conflict) return "";
+  const flag = n?.conflict ? "data-conflict" : n && !n.applied ? "data-pending" : "";
+  return `<span class="nt" ${flag} title="${esc((n?.conflict ? "Xung đột với Eagle — mở để chọn bản giữ lại\n" : "") + t.slice(0, 300))}">✎</span>`;
 };
 
 let noteEditing = null; // item đang mở ô sửa
-let noteSaving = null; // { item, text, timer } — chờ server xác nhận
+let noteBase = ""; // bản ghi chú lúc bắt đầu sửa (server so với bản hiện tại để phát hiện conflict)
+let noteSaving = null; // { item, text, prev, timer } — chờ server xác nhận
+const editors = new Map(); // item → [{ id, name }] đang mở ô sửa (gồm cả mình)
+const myConflicts = new Map(); // item → { mine, theirs } lần lưu của mình bị chặn vì có người lưu trước
+
+const othersEditing = (id) => (editors.get(id) || []).filter((e) => e.id !== clientId).map((e) => e.name || "Ai đó");
 
 const noteInfo = (id) => {
   const n = notes.get(id);
   if (!n) return noteOf(id) ? "từ Eagle" : "";
   const who = n.by ? `${n.by} sửa` : "đã sửa";
-  return `${who} · ${fmtDate(n.at)} · ${n.applied ? "đã vào Eagle" : "chờ ghi vào Eagle"}`;
+  return `${who} · ${fmtDate(n.at)} · ${n.conflict ? "xung đột với Eagle" : n.applied ? "đã vào Eagle" : "chờ ghi vào Eagle"}`;
+};
+
+/** Dòng cảnh báo trên ô ghi chú: người khác đang sửa + xung đột với Eagle. */
+const paintNoteAlert = (id) => {
+  const box = $("#lb-note-alert");
+  const n = notes.get(id);
+  const who = othersEditing(id);
+  let html = who.length ? `<p class="editing">✎ ${esc(who.join(", "))} đang sửa ghi chú này…</p>` : "";
+  if (n?.conflict) {
+    html += `<div class="conflict">
+      <p><b>Xung đột với Eagle:</b> trong Eagle vừa có người sửa ghi chú này khác với bản trên web. Chọn bản giữ lại:</p>
+      <div class="versions">
+        <div><span>Trong Eagle</span><pre>${esc(n.conflict.eagle) || "<i>(trống)</i>"}</pre></div>
+        <div><span>Trên web · ${esc(n.by || "")}</span><pre>${esc(n.text) || "<i>(trống)</i>"}</pre></div>
+      </div>
+      <div class="acts"><button type="button" data-act="eagle">Lấy bản Eagle</button><button type="button" data-act="web" class="primary">Giữ bản web</button></div>
+    </div>`;
+  }
+  box.innerHTML = html;
+  box.hidden = !html;
 };
 
 /** Ô ghi chú trong lightbox (chế độ xem). Đang sửa thì không đụng vào bản nháp. */
@@ -578,6 +604,8 @@ const paintLbNote = () => {
   const editing = noteEditing === id;
   v.hidden = editing;
   $("#lb-note-form").hidden = !editing;
+  paintNoteAlert(id);
+  if (editing) paintMyConflict(id);
 };
 
 /** Biểu tượng ghi chú trên ô lưới, sửa tại chỗ (không dựng lại ảnh). */
@@ -595,13 +623,42 @@ const paintAllNotes = () => {
   paintLbNote();
 };
 
+/** Khung chọn khi lần lưu của mình bị chặn (có người lưu bản khác trong lúc mình sửa). */
+const paintMyConflict = (id) => {
+  const box = $("#lb-note-conflict");
+  const c = myConflicts.get(id);
+  if (!c) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  const who = c.theirs.fromEagle ? "Eagle" : c.theirs.by || "Người khác";
+  box.innerHTML = `<p><b>${esc(who)}</b> đã lưu bản khác trong lúc bạn sửa — chưa lưu bản của bạn:</p>
+    <div class="versions">
+      <div><span>Bản của ${esc(who)}</span><pre>${esc(c.theirs.text) || "<i>(trống)</i>"}</pre></div>
+      <div><span>Bản của bạn</span><pre>${esc(c.mine) || "<i>(trống)</i>"}</pre></div>
+    </div>
+    <div class="acts">
+      <button type="button" data-act="theirs">Dùng bản của ${esc(who)}</button>
+      <button type="button" data-act="merge">Gộp hai bản</button>
+      <button type="button" data-act="mine" class="primary">Ghi đè bằng bản của tôi</button>
+    </div>`;
+  box.hidden = false;
+};
+
+const setEditing = (id) => wsSend({ type: "editing", item: id || null });
+
 const openNoteEditor = () => {
   const id = $("#lb-stage").dataset.id;
   if (!id) return;
   noteEditing = id;
+  const c = myConflicts.get(id);
   const ta = $("#lb-note-text");
-  ta.value = noteOf(id);
+  // Mở lại sau conflict: giữ bản nháp của mình; base = bản người kia vừa lưu.
+  ta.value = c ? c.mine : noteOf(id);
+  noteBase = c ? c.theirs.text : cleanNote(noteOf(id));
   $("#lb-note-info").textContent = noteInfo(id);
+  setEditing(id);
   paintLbNote();
   refit();
   ta.focus();
@@ -609,40 +666,62 @@ const openNoteEditor = () => {
 };
 
 const closeNoteEditor = () => {
+  if (noteEditing) myConflicts.delete(noteEditing);
   noteEditing = null;
+  setEditing(null);
   paintLbNote();
   refit();
 };
 
 const cleanNote = (s) => String(s ?? "").normalize("NFC").replace(/\r\n?/g, "\n").replace(/\s+$/, "");
 
-/** Gửi bản nháp đang sửa (nếu khác bản hiện có) rồi đóng ô sửa. */
-const commitNote = () => {
-  const id = noteEditing;
-  if (!id) return;
-  const text = cleanNote($("#lb-note-text").value);
-  if (text === cleanNote(noteOf(id))) return closeNoteEditor();
+/** Gửi một bản ghi chú. force = người dùng đã chọn ghi đè bản của người khác. */
+const sendNote = (id, text, { base, force = false } = {}) => {
   if (ws?.readyState !== 1) {
     connectLive();
-    $("#lb-note-info").textContent = "Mất kết nối realtime — chưa lưu, thử lại sau giây lát.";
-    return toast("Đang mất kết nối realtime — ghi chú chưa được lưu.");
+    toast("Đang mất kết nối realtime — ghi chú chưa được lưu.");
+    return false;
   }
   clearTimeout(noteSaving?.timer);
   noteSaving = {
     item: id,
     text,
+    prev: notes.get(id) || null,
     timer: setTimeout(() => {
       noteSaving = null;
       toast("Không lưu được ghi chú: không có phản hồi từ server");
     }, 8000),
   };
-  // Hiện ngay như đã lưu; server xác nhận bằng tin "note" (lỗi thì trả lại bản cũ).
-  noteSaving.prev = notes.get(id) || null;
+  // Hiện ngay như đã lưu; server xác nhận bằng tin "note" (conflict/lỗi thì trả lại bản cũ).
   notes.set(id, { text, by: shownName || myName, at: Date.now(), applied: false });
-  wsSend({ type: "setNote", item: id, text });
-  noteEditing = null;
+  wsSend({ type: "setNote", item: id, text, ...(base !== undefined ? { base } : {}), ...(force ? { force: true } : {}) });
   paintNote(id);
+  return true;
+};
+
+/** Gửi bản nháp đang sửa (nếu khác bản hiện có) rồi đóng ô sửa. */
+const commitNote = ({ force = false } = {}) => {
+  const id = noteEditing;
+  if (!id) return;
+  const text = cleanNote($("#lb-note-text").value);
+  if (text === cleanNote(noteOf(id)) && !notes.get(id)?.conflict) return closeNoteEditor();
+  if (!sendNote(id, text, { base: noteBase, force })) {
+    $("#lb-note-info").textContent = "Mất kết nối realtime — chưa lưu, thử lại sau giây lát.";
+    return;
+  }
+  myConflicts.delete(id);
+  noteEditing = null;
+  setEditing(null);
+  paintLbNote();
   refit();
+};
+
+const undoOptimistic = (item) => {
+  if (noteSaving?.item !== item) return;
+  clearTimeout(noteSaving.timer);
+  if (noteSaving.prev) notes.set(item, noteSaving.prev);
+  else notes.delete(item);
+  noteSaving = null;
 };
 
 const onNote = (item, note) => {
@@ -653,28 +732,65 @@ const onNote = (item, note) => {
   if (note) notes.set(item, note);
   else notes.delete(item);
   if (noteEditing === item && cleanNote($("#lb-note-text").value) !== cleanNote(noteOf(item))) {
-    $("#lb-note-info").textContent = `${note?.by || "Eagle"} vừa sửa ghi chú này — lưu sẽ ghi đè.`;
+    $("#lb-note-info").textContent = `${note?.by || "Eagle"} vừa lưu bản khác — bấm Lưu sẽ hỏi bạn chọn bản nào.`;
   }
   paintNote(item);
   if ($("#search").value.trim()) render();
 };
 
-const onNoteError = (item, message) => {
-  if (noteSaving?.item === item) {
-    clearTimeout(noteSaving.timer);
-    if (noteSaving.prev) notes.set(item, noteSaving.prev);
-    else notes.delete(item);
-    noteSaving = null;
-    paintNote(item);
+const onNoteConflict = (msg) => {
+  undoOptimistic(msg.item);
+  myConflicts.set(msg.item, { mine: msg.mine, theirs: msg.theirs });
+  paintNote(msg.item);
+  if ($("#lb-stage").dataset.id === msg.item && !$("#lb").hidden) {
+    openNoteEditor();
+  } else {
+    const name = M?.items[msg.item]?.name || "";
+    toast(`Ghi chú “${name}” chưa lưu: có người lưu bản khác trước. Mở lại ảnh đó để chọn bản giữ lại.`, "info");
   }
+};
+
+const onNoteError = (item, message) => {
+  undoOptimistic(item);
+  paintNote(item);
   toast(`Không lưu được ghi chú: ${message}`);
+};
+
+const onEditors = (item, list) => {
+  if (list?.length) editors.set(item, list);
+  else editors.delete(item);
+  if ($("#lb-stage").dataset.id === item) paintNoteAlert(item);
 };
 
 $("#lb-note-view").addEventListener("click", openNoteEditor);
 $("#lb-note-cancel").addEventListener("click", closeNoteEditor);
 $("#lb-note-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  commitNote();
+  // Đang hiện khung chọn conflict thì nút Lưu = ghi đè (người dùng đã thấy cả hai bản).
+  commitNote({ force: myConflicts.has(noteEditing) });
+});
+$("#lb-note-conflict").addEventListener("click", (e) => {
+  const act = e.target.closest("button")?.dataset.act;
+  const id = noteEditing;
+  const c = id && myConflicts.get(id);
+  if (!act || !c) return;
+  const ta = $("#lb-note-text");
+  if (act === "mine") return commitNote({ force: true });
+  if (act === "theirs") return closeNoteEditor();
+  // Gộp: ghép bản của mình dưới bản người kia, sửa tiếp rồi Lưu như bình thường.
+  ta.value = `${c.theirs.text}\n\n${c.mine}`.trim();
+  noteBase = c.theirs.text;
+  myConflicts.delete(id);
+  paintMyConflict(id);
+  ta.focus();
+});
+$("#lb-note-alert").addEventListener("click", (e) => {
+  const act = e.target.closest("button")?.dataset.act;
+  const id = $("#lb-stage").dataset.id;
+  const n = id && notes.get(id);
+  if (!act || !n?.conflict) return;
+  if (act === "eagle") wsSend({ type: "resolveNote", item: id });
+  else sendNote(id, n.text, { force: true });
 });
 
 // WebSocket realtime: snapshot khi nối (kể cả nối lại) + từng lần đổi từ mọi thiết bị.
@@ -720,6 +836,10 @@ const connectLive = () => {
       for (const [id, st] of Object.entries(msg.statuses || {})) applyStatus(id, st);
       notes.clear();
       for (const [id, n] of Object.entries(msg.notes || {})) notes.set(id, n);
+      editors.clear();
+      for (const [id, list] of Object.entries(msg.editing || {})) editors.set(id, list);
+      // Nối lại khi đang sửa: báo lại cho server (kết nối mới chưa biết).
+      if (noteEditing) setEditing(noteEditing);
       render();
       paintAllNotes();
       for (const cell of $("#grid").children) paintStatus(cell.dataset.id);
@@ -727,6 +847,10 @@ const connectLive = () => {
       onSync(msg.sync || {}, {});
     } else if (msg.type === "note") {
       onNote(msg.item, msg.note);
+    } else if (msg.type === "noteConflict") {
+      onNoteConflict(msg);
+    } else if (msg.type === "editing") {
+      onEditors(msg.item, msg.editors);
     } else if (msg.type === "notes") {
       notes.clear();
       for (const [id, n] of Object.entries(msg.notes || {})) notes.set(id, n);
@@ -827,6 +951,8 @@ const onHelloOk = (name) => {
   nameOk = Boolean(myName) && name === myName.normalize("NFC");
   helloWait?.(nameOk);
   helloWait = null;
+  // Chưa có tên (lần đầu vào share) → bắt nhập tên trước khi xem.
+  if (!myName) openNameGate();
   if (!$("#sync-panel").hidden) renderPanel();
 };
 const onNameTaken = (name) => {
@@ -834,8 +960,8 @@ const onNameTaken = (name) => {
     helloWait(false);
     helloWait = null;
   } else {
-    // Nối lại bằng tên đã lưu nhưng có người khác đang dùng.
-    toast(`Tên “${name}” đang có người khác dùng trong share này — bạn đang hiện là khách. Đổi tên trong menu Sync view.`, "info");
+    // Nối lại bằng tên đã lưu nhưng có người khác đang dùng → chọn tên khác.
+    openNameGate({ error: `Tên “${name}” đang có người khác dùng trong share này. Chọn tên khác:` });
   }
   nameOk = false;
 };
@@ -843,27 +969,58 @@ const setFollowing = (on) => {
   following = on;
   sessionStorage.setItem(FOLLOW_KEY, on ? "1" : "0");
 };
-/** Hỏi tên cho tới khi server nhận (không trùng) hoặc người dùng bấm Huỷ. */
-const askName = async () => {
-  let msg = "Tên của bạn (người khác thấy tên này khi sync view):";
-  for (;;) {
-    const n = prompt(msg, myName || "");
-    if (!n || !n.trim()) return false;
-    myName = n.trim().slice(0, 40);
-    localStorage.setItem(NAME_KEY, myName);
-    if (ws?.readyState !== 1) {
-      toast("Đang mất kết nối realtime — thử lại sau giây lát.");
-      return false;
-    }
-    const ok = await new Promise((resolve) => {
-      helloWait = resolve;
-      sayHello();
-      setTimeout(() => helloWait === resolve && (helloWait = null, resolve(false)), 8000);
+// ---- bắt nhập tên: lần đầu vào share (chưa có tên lưu) phải nhập tên mới xem được.
+let gateDone = null; // resolve(true|false) khi cổng nhập tên đóng
+
+/** Mở cổng nhập tên. cancellable = cho phép Huỷ (đổi tên từ menu Sync view). → Promise<bool> */
+const openNameGate = ({ cancellable = false, error = "" } = {}) => {
+  const gate = $("#name-gate");
+  if (!gate.hidden) {
+    if (error) $("#name-err").textContent = error;
+    return new Promise((r) => {
+      const prev = gateDone;
+      gateDone = (v) => (prev?.(v), r(v));
     });
-    if (ok) return true;
-    msg = `Tên “${myName}” đã có người dùng trong share này. Chọn tên khác:`;
   }
+  gate.hidden = false;
+  $("#name-cancel").hidden = !cancellable;
+  $("#name-err").textContent = error;
+  const input = $("#name-input");
+  input.value = myName || "";
+  setTimeout(() => input.focus(), 0);
+  return new Promise((r) => (gateDone = r));
 };
+const closeNameGate = (ok) => {
+  $("#name-gate").hidden = true;
+  const done = gateDone;
+  gateDone = null;
+  done?.(ok);
+};
+
+$("#name-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("#name-input").value.normalize("NFC").replace(/\s+/g, " ").trim().slice(0, 40);
+  if (!name) return;
+  const btn = $("#name-form button[type=submit]");
+  myName = name;
+  localStorage.setItem(NAME_KEY, myName);
+  // Mất kết nối realtime: nhận tạm, server xét trùng tên khi nối lại.
+  if (ws?.readyState !== 1) return closeNameGate(true);
+  btn.disabled = true;
+  $("#name-err").textContent = "";
+  const ok = await new Promise((resolve) => {
+    helloWait = resolve;
+    sayHello();
+    setTimeout(() => helloWait === resolve && ((helloWait = null), resolve(true)), 8000);
+  });
+  btn.disabled = false;
+  if (ok) return closeNameGate(true);
+  $("#name-err").textContent = `Tên “${name}” đã có người dùng trong share này. Chọn tên khác.`;
+  $("#name-input").select();
+});
+$("#name-cancel").addEventListener("click", () => closeNameGate(false));
+
+const askName = () => openNameGate({ cancellable: true });
 const ensureName = async () => nameOk || askName();
 
 /** Ảnh đầu tiên còn thấy dưới header — người theo cuộn tới đúng ảnh đó. */
@@ -1116,11 +1273,17 @@ const load = async () => {
   }
   $("#lock").hidden = true;
   applyManifest(await res.json());
+  if (!myName) openNameGate();
   schedulePoll();
   connectLive();
 };
 
+// Tag status trong Eagle (plugin đồng bộ với status) — đã có hàng nút status riêng nên ẩn
+// khỏi thanh tag / thông tin; status hiển thị lấy từ hub realtime.
+const STATUS_TAGS = new Set(["Đã làm", "Tạm hoãn"]);
+
 const applyManifest = (m) => {
+  for (const it of Object.values(m.items || {})) if (Array.isArray(it.tags)) it.tags = it.tags.filter((t) => !STATUS_TAGS.has(t));
   const prev = M;
   M = m;
   document.title = M.title;

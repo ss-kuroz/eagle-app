@@ -14,12 +14,21 @@
  * — tránh upload dở khi đang import/sửa hàng loạt. Publish chạy qua withLock để không
  * đụng publish tay. Lỗi giữ lại theo share và thử lại ở lượt sau, không dừng vòng lặp.
  *
- * Ghi chú web → Eagle: mỗi lượt, với MỌI share của library đang mở (kể cả không bật live
+ * Ghi chú + status web → Eagle (status = tag "Đã làm"/"Tạm hoãn" trên item): mỗi lượt, với MỌI share của library đang mở (kể cả không bật live
  * sync), lấy ghi chú người xem sửa trên web (api.notes), ghi vào annotation của item rồi
- * xác nhận (api.ackNotes). Chạy trước khi chụp snapshot nên annotation mới đi vào lần
- * publish kế tiếp; kho thấy manifest khớp thì bỏ lớp phủ ghi chú.
+ * xác nhận (api.ackNotes). Nếu annotation trong Eagle đã bị sửa khác bản mà người sửa
+ * trên web dựa vào (eagleBase) thì không ghi đè mà báo conflict. Chạy trước khi chụp
+ * snapshot nên annotation mới đi vào lần publish kế tiếp; kho thấy manifest khớp thì bỏ
+ * lớp phủ ghi chú.
  */
 "use strict";
+
+/** Status ↔ tag trong Eagle — trùng với STATUS_TAGS của kho (view-share-store/lib/live.mjs). */
+const STATUS_TAGS = { done: "Đã làm", hold: "Tạm hoãn" };
+const STATUS_TAG_SET = new Set(Object.values(STATUS_TAGS));
+
+/** Cùng cách chuẩn hoá với kho (view-share-store/lib/live.mjs cleanNote) để so sánh được. */
+const cleanNote = (s) => String(s ?? "").normalize("NFC").replace(/\r\n?/g, "\n").replace(/\s+$/, "").slice(0, 4000);
 
 const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, onState = () => {}, intervalMs = 3000 }) => {
   let watched = []; // share đang theo dõi
@@ -74,25 +83,51 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
     emit();
   };
 
-  /** Ghi chú web của một share → annotation trong Eagle. → số ghi chú đã ghi. */
-  const pullNotes = async (share, api) => {
-    const notes = await api.notes(share.id);
-    if (!notes.length) return 0;
-    const acks = [];
+  /**
+   * Ghi chú + status sửa trên web của một share → Eagle: ghi chú vào annotation, status
+   * thành tag "Đã làm"/"Tạm hoãn" (gỡ tag status kia; "chưa làm" = không tag nào).
+   */
+  const pullFromWeb = async (share, api) => {
+    const { notes = [], statuses = [] } = await api.eagleSync(share.id);
+    if (!notes.length && !statuses.length) return 0;
+    const noteAcks = [];
     for (const n of notes) {
       const item = await eagle.item.getById(n.item);
       if (!item || item.isDeleted) {
-        acks.push({ item: n.item, at: n.at, ok: false });
+        noteAcks.push({ item: n.item, at: n.at, ok: false });
         continue;
       }
-      if ((item.annotation || "") !== n.text) {
+      const now = cleanNote(item.annotation);
+      if (now !== n.text) {
+        // Annotation trong Eagle đã bị sửa khác bản mà người sửa trên web dựa vào → không ghi
+        // đè, báo conflict để người dùng chọn trên web.
+        if (n.eagleBase !== undefined && now !== n.eagleBase) {
+          noteAcks.push({ item: n.item, at: n.at, ok: false, conflict: true, eagle: now });
+          continue;
+        }
         item.annotation = n.text;
         await item.save();
       }
-      acks.push({ item: n.item, at: n.at, ok: true });
+      noteAcks.push({ item: n.item, at: n.at, ok: true });
     }
-    await api.ackNotes(share.id, acks);
-    return acks.filter((a) => a.ok).length;
+    const stAcks = [];
+    for (const p of statuses) {
+      const item = await eagle.item.getById(p.item);
+      if (!item || item.isDeleted) {
+        stAcks.push({ item: p.item, at: p.at, ok: false });
+        continue;
+      }
+      const tags = Array.isArray(item.tags) ? item.tags : [];
+      const want = tags.filter((t) => !STATUS_TAG_SET.has(t));
+      if (STATUS_TAGS[p.status]) want.push(STATUS_TAGS[p.status]);
+      if (want.length !== tags.length || want.some((t, i) => t !== tags[i])) {
+        item.tags = want;
+        await item.save();
+      }
+      stAcks.push({ item: p.item, at: p.at, ok: true });
+    }
+    await api.ackEagleSync(share.id, { notes: noteAcks, statuses: stAcks });
+    return noteAcks.length + stAcks.length;
   };
 
   const tick = async () => {
@@ -105,7 +140,7 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
       const errs = [];
       for (const share of [...local]) {
         try {
-          await pullNotes(share, api);
+          await pullFromWeb(share, api);
         } catch (err) {
           errs.push(`${share.title || share.id}: ${err.message}`);
         }

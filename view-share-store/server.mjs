@@ -145,7 +145,7 @@ export const createHandler = ({ store, token, log = false, notify = () => {}, li
     // Log gọn các lệnh admin (không log /internal: Worker đọc rất nhiều; không bao giờ log token).
     const t0 = Date.now();
     // Bỏ các lần hỏi định kỳ của plugin thành công (danh sách share mỗi 15 s, ghi chú mỗi vài giây).
-    const poll = req.method === "GET" && /^\/api\/admin\/(ping|shares|shares\/[^/]+\/notes)$/.test(url.pathname);
+    const poll = req.method === "GET" && /^\/api\/admin\/(ping|shares|shares\/[^/]+\/(notes|eagle-sync))$/.test(url.pathname);
     res.on("finish", () => {
       if (poll && res.statusCode === 200) return;
       console.log(`${req.socket.remoteAddress} ${req.method} ${url.pathname} ${res.statusCode} ${Date.now() - t0}ms`);
@@ -201,6 +201,18 @@ export const createHandler = ({ store, token, log = false, notify = () => {}, li
       if (!live) throw new HttpError(404, "realtime chưa bật");
       if (!(await store.getManifest(id))) throw new HttpError(404, "chưa có share này");
       return json(res, 200, { ok: true, imported: await live.importStatuses(id, (await readJson(req)).statuses) });
+    }
+    if (p[2] === "eagle-sync" && (p.length === 3 || p[3] === "ack")) {
+      // Plugin Eagle hỏi một lần mỗi lượt: ghi chú + status sửa trên web chưa vào Eagle.
+      if (!live) throw new HttpError(404, "realtime chưa bật");
+      if (!(await store.getManifest(id))) throw new HttpError(404, "chưa có share này");
+      if (p.length === 3 && req.method === "GET") {
+        return json(res, 200, { notes: await live.pendingNotes(id), statuses: await live.pendingStatuses(id) });
+      }
+      if (p.length === 4 && req.method === "POST") {
+        const body = await readJson(req);
+        return json(res, 200, { ok: true, notes: await live.ackNotes(id, body.notes), statuses: await live.ackStatuses(id, body.statuses) });
+      }
     }
     if (p[2] === "notes" && (p.length === 3 || p[3] === "ack")) {
       // Ghi chú sửa trên web → plugin Eagle lấy về ghi vào annotation rồi xác nhận.

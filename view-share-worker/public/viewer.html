@@ -63,6 +63,17 @@
     </form>
   </section>
 
+  <section id="name-gate" class="lock name-gate" hidden>
+    <form id="name-form">
+      <h2>Bạn tên gì?</h2>
+      <p class="muted">Mọi người trong share thấy tên này khi bạn đổi status, ghi chú hay dẫn sync view.</p>
+      <input id="name-input" maxlength="40" autocomplete="nickname" enterkeyhint="go" placeholder="Tên của bạn" required>
+      <button type="submit">Vào xem</button>
+      <button id="name-cancel" class="ghost" type="button" hidden>Huỷ</button>
+      <p id="name-err" class="err"></p>
+    </form>
+  </section>
+
   <section id="error" class="lock" hidden>
     <div><h2>Không mở được share</h2><p id="error-msg" class="muted"></p></div>
   </section>
@@ -84,8 +95,10 @@
       <div id="lb-stamp" class="stamp" hidden></div>
     </div>
     <div id="lb-note" class="lb-note">
+      <div id="lb-note-alert" class="lb-note-alert" hidden></div>
       <button id="lb-note-view" class="lb-note-view" type="button" title="Sửa ghi chú (N)"></button>
       <form id="lb-note-form" class="lb-note-form" hidden>
+        <div id="lb-note-conflict" class="lb-note-conflict" hidden></div>
         <textarea id="lb-note-text" rows="3" maxlength="4000" placeholder="Ghi chú cho item này (đồng bộ vào Eagle)…" enterkeyhint="enter"></textarea>
         <div class="lb-note-act">
           <span id="lb-note-info" class="muted"></span>

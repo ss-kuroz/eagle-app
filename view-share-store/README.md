@@ -15,6 +15,10 @@ qua Workers VPC service `eagle-view-share-store` (Cloudflare Tunnel → `127.0.0
   ghi chú sửa trên web và chủ sync lưu ở `shares/<id>/live.json` (xoá cùng share); lời xin làm chủ chỉ trong RAM.
   Ghi manifest hoặc ngừng share thì hub báo ngay cho viewer đang mở share đó.
 - `POST /api/admin/shares/<id>/live/import` `{ statuses }`: nhập status (không ghi đè).
+- `GET /api/admin/shares/<id>/eagle-sync` → `{ notes, statuses }`: mọi thứ sửa trên web chưa vào
+  Eagle (plugin hỏi mỗi lượt); `POST …/eagle-sync/ack` `{ notes: [...], statuses: [{ item, at, ok }] }`.
+  Status ↔ tag `Đã làm`/`Tạm hoãn`: manifest mới có tag khác (sửa trong Eagle) thì status theo Eagle,
+  trừ item còn chờ ghi vào Eagle. Ghi chú có `eagleBase`; plugin báo `conflict` thay vì ghi đè.
 - `GET /api/admin/shares/<id>/notes` → `{ notes: [{ item, text, at }] }`: ghi chú sửa trên web
   chưa vào Eagle; `POST …/notes/ack` `{ acks: [{ item, at, ok }] }` sau khi plugin ghi vào
   annotation (`ok: false` = item không còn). Manifest mới có annotation khớp thì kho bỏ lớp phủ.

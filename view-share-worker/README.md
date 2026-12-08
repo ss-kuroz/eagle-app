@@ -34,13 +34,20 @@ lightbox.
 - Đổi status: bấm chấm tròn ở góc ảnh trong lưới, hoặc dùng các nút ở cuối lightbox
   (phím 1/2/3). Hàng nút "Tất cả · Chưa làm · Đã làm · Tạm hoãn" dưới ô tìm kiếm lọc
   theo status và đếm số ảnh mỗi loại (bấm lại nút đang chọn để bỏ lọc).
-- Lưu trên kuro (`shares/<id>/live.json` của kho, xem `../view-share-store`), không nằm
-  trong manifest nên live sync của plugin không ghi đè. Ngừng share thì status bị xoá;
-  share lại cùng folder vẫn ra link cũ nhưng status bắt đầu lại từ đầu.
+- **Đồng bộ với Eagle bằng tag**: "Đã làm" → tag `Đã làm`, "Tạm hoãn" → tag `Tạm hoãn`,
+  "Chưa làm" = không có tag nào trong hai tag đó. Đổi trên web: plugin View Share (chạy
+  nền) gắn/gỡ tag trên item sau ~3 s (Eagle đang tắt thì chờ tới lần mở). Gắn/gỡ tag
+  trong Eagle: live sync publish, web đổi status theo. Hai tag này bị ẩn khỏi thanh tag
+  trên web (đã có hàng nút status). Cùng đổi một item ở hai bên: lần đổi sau thắng.
+- Lưu trên kuro (`shares/<id>/live.json` của kho, xem `../view-share-store`): status hiện
+  tại + hàng chờ ghi vào Eagle (`statusPending`). Ngừng share thì xoá; share lại cùng
+  folder vẫn ra link cũ và status lấy lại từ tag trong Eagle.
 - Realtime: `GET /api/view/<id>/live` — Worker kiểm quyền xem rồi chuyển thẳng WebSocket
   tới hub trên kho qua VPC (1 request Worker mỗi lần nối; mọi tin nhắn sau đó chạy trên
   kuro). Đổi status cũng đi qua WebSocket. Chấm cạnh tiêu đề xanh là đang nối realtime;
   mất mạng thì tự nối lại và nhận snapshot mới.
+- Vào share lần đầu phải nhập tên (không trùng tên người đang xem); tên lưu trong trình
+  duyệt, đổi được trong menu Sync view. Mọi thay đổi hiện tên người làm.
 - Ai mở được share (đã nhập mật khẩu nếu có) thì đổi được status. Muốn giới hạn người
   sửa thì đặt mật khẩu cho share.
 
@@ -54,14 +61,20 @@ Ghi chú của một item chính là ô **annotation** của item đó trong Eag
   kiếm tìm cả trong ghi chú.
 - Sửa trên web đi qua WebSocket tới kuro, mọi thiết bị đang xem thấy ngay. Kho giữ bản
   sửa như một lớp phủ lên annotation trong manifest (`notes` trong `live.json`).
-- Plugin **View Share** (chạy nền trong Eagle) mỗi ~3 s lấy các ghi chú chưa vào Eagle
-  (`GET /api/admin/shares/<id>/notes`) của mọi share thuộc library đang mở, ghi vào
-  annotation rồi xác nhận (`POST …/notes/ack`). Dòng dưới ghi chú cho biết trạng thái:
+- Plugin **View Share** (chạy nền trong Eagle) mỗi ~3 s lấy ghi chú + status chưa vào
+  Eagle (`GET /api/admin/shares/<id>/eagle-sync`) của mọi share thuộc library đang mở,
+  ghi vào item rồi xác nhận (`POST …/eagle-sync/ack`). Dòng dưới ghi chú cho biết trạng thái:
   "chờ ghi vào Eagle" (Eagle chưa mở) → "đã vào Eagle" → "từ Eagle" khi live sync đã
   publish manifest mới và kho bỏ lớp phủ. Dấu ✎ viền đứt nghĩa là còn chờ Eagle.
 - Sửa annotation trong Eagle: live sync publish như mọi thay đổi khác, web cập nhật theo.
-- Hai bên cùng sửa: bản sửa trên web thắng khi plugin ghi vào Eagle (last write wins).
-  Đang sửa trên web mà người khác vừa lưu thì ô sửa báo trước khi bạn ghi đè.
+- **Chống ghi đè ngầm**:
+  - Mở ô sửa thì người khác thấy "✎ <tên> đang sửa ghi chú này…".
+  - Lưu kèm bản lúc bắt đầu sửa; nếu trong lúc đó đã có người lưu bản khác, kho không
+    lưu mà web hiện cả hai bản: **Dùng bản của họ**, **Gộp hai bản** (ghép rồi sửa tiếp)
+    hoặc **Ghi đè bằng bản của tôi**.
+  - Plugin chỉ ghi vào Eagle khi annotation trong Eagle vẫn đúng bản mà người sửa trên
+    web dựa vào. Nếu trong Eagle đã có người sửa khác, plugin không ghi đè; web hiện khung
+    **Xung đột với Eagle** (dấu ✎ đỏ trên lưới) để chọn **Lấy bản Eagle** hoặc **Giữ bản web**.
 - Item đã bị xoá khỏi Eagle thì ghi chú web của nó bị bỏ.
 
 ## Xem ảnh to (hand tool)

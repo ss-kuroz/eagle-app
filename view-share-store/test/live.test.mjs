@@ -266,3 +266,119 @@ test("ghi chú: realtime, plugin lấy về + xác nhận, manifest mới dọn 
     s.close();
   }
 });
+
+test("ghi chú: chặn ghi đè ngầm, người đang sửa, conflict với Eagle", async () => {
+  const s = await setup();
+  withAuth(s.server);
+  const put = (annA = "") =>
+    s.admin("PUT", `/api/admin/shares/${ID}/manifest`, {
+      title: "t",
+      root: { id: "R", name: "R", items: ["A", "B"], children: [] },
+      items: { A: { name: "a", ext: "png", annotation: annA }, B: { name: "b", ext: "png" } },
+    });
+  const pending = async () => (await (await s.admin("GET", `/api/admin/shares/${ID}/notes`)).json()).notes;
+  const ack = async (acks) => (await (await s.admin("POST", `/api/admin/shares/${ID}/notes/ack`, { acks })).json()).acked;
+  try {
+    await put("gốc");
+    const a = await s.client();
+    const b = await s.client();
+    a.send({ type: "hello", id: "clientA1", name: "An" });
+    b.send({ type: "hello", id: "clientB1", name: "Bình" });
+    await sleep(50);
+    // Người đang sửa
+    a.send({ type: "editing", item: "A" });
+    await sleep(50);
+    assert.deepEqual(b.last("editing"), { type: "editing", item: "A", editors: [{ id: "clientA1", name: "An" }] });
+    const c = await s.client();
+    await sleep(50);
+    assert.deepEqual(c.msgs[0].editing, { A: [{ id: "clientA1", name: "An" }] });
+    // Hai người cùng sửa từ bản "gốc": Bình lưu trước, An lưu sau → An nhận conflict, không ghi đè.
+    b.send({ type: "setNote", item: "A", text: "bản Bình", base: "gốc" });
+    await sleep(50);
+    a.send({ type: "setNote", item: "A", text: "bản An", base: "gốc" });
+    await sleep(50);
+    assert.deepEqual(a.last("noteConflict"), { type: "noteConflict", item: "A", mine: "bản An", theirs: { text: "bản Bình", by: "Bình", at: a.last("note").note.at, fromEagle: false } });
+    assert.equal(b.last("note").note.text, "bản Bình");
+    // An chọn ghi đè
+    a.send({ type: "setNote", item: "A", text: "bản An", base: "gốc", force: true });
+    a.send({ type: "editing", item: null });
+    await sleep(50);
+    assert.equal(b.last("note").note.text, "bản An");
+    assert.deepEqual(b.last("editing").editors, []);
+    // Plugin: Eagle vẫn là "gốc" → ghi được. Rồi lần sửa sau dựa trên bản đã vào Eagle.
+    const p1 = await pending();
+    assert.equal(p1[0].eagleBase, "gốc");
+    await ack([{ item: "A", at: p1[0].at, ok: true }]);
+    a.send({ type: "setNote", item: "A", text: "bản An 2", base: "bản An" });
+    await sleep(50);
+    const p2 = await pending();
+    assert.equal(p2[0].eagleBase, "bản An");
+    // Trong lúc đó ai đó sửa trong Eagle → plugin không ghi đè, báo conflict.
+    assert.equal(await ack([{ item: "A", at: p2[0].at, ok: false, conflict: true, eagle: "sửa trong Eagle\r\n" }]), 1);
+    await sleep(50);
+    assert.deepEqual(b.last("note").note.conflict.eagle, "sửa trong Eagle");
+    assert.deepEqual(await pending(), []); // conflict không được ghi tiếp
+    // Chọn "Giữ bản web" = setNote force → lần ghi sau dựa trên bản Eagle hiện tại.
+    a.send({ type: "setNote", item: "A", text: "bản An 2", force: true });
+    await sleep(50);
+    const p3 = await pending();
+    assert.equal(p3[0].eagleBase, "sửa trong Eagle");
+    assert.equal(b.last("note").note.conflict, undefined);
+    // Conflict lần nữa, lần này chọn lấy bản Eagle.
+    await ack([{ item: "A", at: p3[0].at, ok: false, conflict: true, eagle: "Eagle lần 2" }]);
+    a.send({ type: "resolveNote", item: "A" });
+    await sleep(50);
+    assert.deepEqual([b.last("note").note.text, b.last("note").note.applied, b.last("note").note.by], ["Eagle lần 2", true, "Eagle"]);
+    assert.deepEqual(await pending(), []);
+    await put("Eagle lần 2");
+    await sleep(100);
+    assert.deepEqual(b.last("notes").notes, {});
+    for (const x of [a, b, c]) x.ws.close();
+    await sleep(50);
+  } finally {
+    s.close();
+  }
+});
+
+test("status ↔ tag Eagle: plugin ghi tag, sửa tag trong Eagle thì web đổi theo", async () => {
+  const s = await setup();
+  withAuth(s.server);
+  const put = (tagsA = [], tagsB = []) =>
+    s.admin("PUT", `/api/admin/shares/${ID}/manifest`, {
+      title: "t",
+      root: { id: "R", name: "R", items: ["A", "B"], children: [] },
+      items: { A: { name: "a", ext: "png", tags: tagsA }, B: { name: "b", ext: "png", tags: tagsB } },
+    });
+  const sync = async () => (await (await s.admin("GET", `/api/admin/shares/${ID}/eagle-sync`)).json());
+  const ack = async (body) => (await (await s.admin("POST", `/api/admin/shares/${ID}/eagle-sync/ack`, body)).json());
+  try {
+    await put();
+    const a = await s.client();
+    await sleep(50);
+    a.send({ type: "setStatus", item: "A", status: "done" });
+    await sleep(50);
+    // Manifest cũ (chưa có tag) không được xoá status chưa vào Eagle.
+    await put();
+    await sleep(80);
+    assert.equal(a.last("set").status, "done");
+    const p = (await sync()).statuses;
+    assert.deepEqual(p.map((x) => [x.item, x.status]), [["A", "done"]]);
+    assert.deepEqual(await ack({ statuses: [{ item: "A", at: p[0].at, ok: true }] }), { ok: true, notes: 0, statuses: 1 });
+    assert.deepEqual((await sync()).statuses, []);
+    // Live sync publish (đã có tag) → giữ nguyên. Rồi ai đó gắn "Tạm hoãn" cho B trong Eagle.
+    await put(["Đã làm", "x"], ["Tạm hoãn"]);
+    await sleep(80);
+    assert.deepEqual([a.last("set").item, a.last("set").status, a.last("set").from], ["B", "hold", "eagle"]);
+    // Gỡ tag của A trong Eagle → về "chưa làm".
+    await put(["x"], ["Tạm hoãn"]);
+    await sleep(80);
+    assert.deepEqual([a.last("set").item, a.last("set").status], ["A", "todo"]);
+    await sleep(400);
+    const saved = JSON.parse(readFileSync(join(s.root, "shares", ID, "live.json"), "utf8"));
+    assert.deepEqual([saved.statuses, saved.statusPending, saved.statusV], [{ B: "hold" }, {}, 1]);
+    a.ws.close();
+    await sleep(50);
+  } finally {
+    s.close();
+  }
+});
