@@ -112,7 +112,8 @@ const shareFolder = async ({ eagle, pub, api, folderId, share, opts, bins, tmpBa
   const previews = opts.wantPreviews && bins ? { ...bins, tmpDir: path.join(tmpBase, String(Date.now())) } : null;
   const res = await pub.publish({
     api,
-    shareId: share?.id || pub.newShareId(),
+    // Share cũ giữ id của nó; share mới dùng id cố định theo folder → share lại ra đúng link cũ.
+    shareId: share?.id || api.shareIdFor(folderId),
     snapshot,
     options: {
       originals: opts.originals,

@@ -17,7 +17,11 @@ Người xem ──▶ Worker eagle-view-share ──VPC service eagle-view-shar
   các service khác). Upload và quản lý không đi qua Worker.
 - Secret `ADMIN_TOKEN` = `EAGLE_VIEW_SHARE_TOKEN` trong root `.env`. Worker dùng nó làm
   bearer khi gọi kho và làm khoá HMAC cho cookie mật khẩu. Người xem không cần token.
-- Mã share có 12 ký tự ngẫu nhiên, nên người không có link sẽ không đoán ra được. Mật
+- Mã share có 12 ký tự, sinh cố định từ id folder Eagle (HMAC bằng token), nên người
+  không có link không đoán ra được. Ngừng share rồi share lại cùng folder vẫn ra đúng
+  link cũ, kể cả khi folder đã đổi tên hay library đã chuyển chỗ. Share tạo trước bản
+  này vẫn giữ mã ngẫu nhiên cũ cho tới khi bị ngừng share. Đổi token thì folder share
+  mới sẽ ra mã khác. Mật
   khẩu được băm PBKDF2 ở kho và kiểm tra bằng WebCrypto ở Worker; khi mở khoá, Worker
   cấp cookie HMAC 30 ngày. Đổi mật khẩu thì mọi cookie cũ mất hiệu lực.
 

@@ -6,6 +6,9 @@
  * Contract:
  *   createApi({ baseUrl, publicUrl, token }) → client /api/admin/* của kho (node:http)
  *   newShareId() → id ngẫu nhiên 12 ký tự base64url (link khó đoán)
+ *   folderShareId(token, folderId) → id cố định theo id folder Eagle (HMAC bằng token):
+ *     ngừng share rồi share lại vẫn ra đúng link cũ; không phụ thuộc tên/đường dẫn.
+ *     api.shareIdFor(folderId) là bản đã gắn token.
  *   buildManifest(snapshot, { originals }) → { manifest, uploads[] }
  *   publish({ api, shareId, snapshot, options, onProgress, signal }) → kết quả PUT manifest
  *
@@ -59,6 +62,17 @@ const safeExt = (ext) => String(ext || "").toLowerCase().replace(/[^a-z0-9]/g, "
 const safeSeg = (s) => String(s).replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
 
 const newShareId = () => crypto.randomBytes(9).toString("base64url");
+
+/**
+ * Id share cố định cho một folder Eagle. Chỉ dựa vào id folder (Eagle giữ nguyên khi
+ * đổi tên/di chuyển folder hay library), HMAC bằng admin token nên người ngoài không
+ * đoán được link từ id folder. 12 ký tự base64url như newShareId.
+ */
+const folderShareId = (token, folderId) => {
+  if (!token) throw new Error("Thiếu admin token");
+  if (!folderId) throw new Error("Thiếu id folder");
+  return crypto.createHmac("sha256", String(token)).update(`eagle-folder:${folderId}`).digest("base64url").slice(0, 12);
+};
 
 const statOrNull = (p) => {
   try {
@@ -340,6 +354,7 @@ const createApi = ({ baseUrl, publicUrl, token }) => {
   return {
     baseUrl: base,
     publicUrl: pub,
+    shareIdFor: (folderId) => folderShareId(token, folderId),
     shareUrl: (id) => `${pub}/s/${encodeURIComponent(id)}`,
     ping: async (signal) => (await call("GET", "/api/admin/ping", { signal })).data,
     /** → { shares: [{ id, title, bytes, objects, orphan, … }], totalBytes, freeBytes } */
@@ -499,4 +514,4 @@ const publish = async ({ api, shareId, snapshot, options = {}, onProgress = () =
   }
 };
 
-module.exports = { buildManifest, createApi, newShareId, publish, mimeOf };
+module.exports = { buildManifest, createApi, newShareId, folderShareId, publish, mimeOf };
