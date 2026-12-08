@@ -52,14 +52,17 @@ const IMAGE_EXTS = new Set(["jpg", "jpeg", "jfif", "png", "gif", "webp", "avif",
 const VIDEO_EXTS = new Set([
   "mp4", "mov", "m4v", "webm", "mkv", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "mts", "m2ts", "3gp", "ogv", "mxf",
 ]);
-const WEB_VIDEO_CONTAINERS = new Set(["mp4", "m4v", "webm", "mov"]);
-const WEB_VIDEO_CODECS = new Set(["h264", "vp8", "vp9", "av1"]);
+// Chỉ coi là "phát được trên mọi trình duyệt" (Chrome, Firefox, Safari iPhone/iPad cũ):
+// H.264 8-bit 4:2:0 + AAC/MP3 trong MP4. VP9/AV1/HEVC/ProRes, WebM, MOV… → tạo bản web.
+const WEB_VIDEO_CONTAINERS = new Set(["mp4", "m4v"]);
+const WEB_VIDEO_CODECS = new Set(["h264"]);
+const WEB_AUDIO_CODECS = new Set(["aac", "mp3"]);
 // Ảnh Chromium giải mã được để nén WebP (gif/svg/ico giữ nguyên: động / vector / quá nhỏ).
 const ENCODABLE_EXTS = new Set(["jpg", "jpeg", "jfif", "png", "webp", "avif", "bmp"]);
 // Video phát được trên web nhưng nặng hơn mức này thì vẫn tạo preview nhẹ để xem.
 const HEAVY_VIDEO_EDGE = 1920;
 const HEAVY_VIDEO_BPS = 8e6;
-const PREVIEW_VERSION = "p2";
+const PREVIEW_VERSION = "p3";
 
 const mimeOf = (ext) => MIME[ext] || "application/octet-stream";
 
@@ -284,9 +287,13 @@ const probeVideo = async (ffprobe, file, signal) => {
     "-v", "error", "-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,bit_rate:format=bit_rate", "-of", "json", file,
   ], signal);
   const j = JSON.parse(out);
-  const v = (j.streams || []).find((s) => s.codec_type === "video") || {};
+  // Bỏ qua ảnh bìa nhúng (mjpeg) nếu có luồng video thật.
+  const v = (j.streams || []).find((s) => s.codec_type === "video" && s.codec_name !== "mjpeg") ||
+    (j.streams || []).find((s) => s.codec_type === "video") || {};
+  const a = (j.streams || []).find((s) => s.codec_type === "audio");
   return {
     codec: v.codec_name || "",
+    audio: a ? a.codec_name || "?" : "",
     pixFmt: v.pix_fmt || "",
     hasVideo: Boolean(v.codec_name),
     edge: Math.max(Number(v.width) || 0, Number(v.height) || 0),
@@ -297,7 +304,10 @@ const probeVideo = async (ffprobe, file, signal) => {
 const hasAlpha = (pixFmt) => /^(yuva|rgba|bgra|argb|abgr|ya|gbrap|pal8)/.test(pixFmt);
 
 const isWebPlayable = (ext, probe) =>
-  WEB_VIDEO_CONTAINERS.has(ext) && WEB_VIDEO_CODECS.has(probe.codec) && /^yuvj?420p$/.test(probe.pixFmt);
+  WEB_VIDEO_CONTAINERS.has(ext) &&
+  WEB_VIDEO_CODECS.has(probe.codec) &&
+  /^yuvj?420p$/.test(probe.pixFmt) &&
+  (!probe.audio || WEB_AUDIO_CODECS.has(probe.audio));
 
 const transcodePreview = async (ffmpeg, input, output, alpha, signal) => {
   const vf = [
@@ -327,9 +337,11 @@ const makePreviews = async ({ videos, manifest, uploads, prev, bins, tmpDir, sig
     const item = manifest.items[v.id];
     if (!item) continue;
     const pvv = `${v.ver}|${item.file ? 1 : 0}|${PREVIEW_VERSION}`;
-    // Đã quyết định cho đúng version này (và cùng việc có/không file gốc) → dùng lại. Bản
-    // cũ (trước PREVIEW_VERSION) đã có preview thì giữ, khỏi transcode lại.
-    if (p && (p.pvv === pvv || (p.preview && p.pvv === `${v.ver}|${item.file ? 1 : 0}`))) {
+    // Đã quyết định cho đúng version này (và cùng việc có/không file gốc) → dùng lại. Đã có
+    // preview (H.264, làm ở bất kỳ phiên bản quy tắc nào) cho đúng file này thì giữ.
+    const base = `${v.ver}|${item.file ? 1 : 0}`;
+    const same = (x) => x === base || String(x).startsWith(`${base}|`);
+    if (p && (p.pvv === pvv || (p.preview && same(p.pvv)))) {
       item.preview = p.preview;
       item.pvv = pvv;
     } else todo.push(v);

@@ -491,6 +491,8 @@ eagle.onPluginCreate((plugin) => {
     bins = found.ffmpeg ? { ffmpeg: found.ffmpeg, ffprobe: found.ffprobe } : null;
     if (!bins) {
       $("#d-previews-label").title = ["Không tìm thấy FFmpeg — cài FFmpeg Dependency Plugin của Eagle.", ...found.tried].join("\n");
+      $("#d-previews-label").textContent += " ⚠ Chưa tìm thấy FFmpeg — cài FFmpeg Dependency Plugin của Eagle, không thì video có thể không phát được trên iPhone/iPad.";
+      $("#d-previews-label").classList.add("err");
     }
     wireUi();
     applyTheme();

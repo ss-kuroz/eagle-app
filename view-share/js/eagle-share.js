@@ -16,6 +16,8 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { createImageEncoder } = require("./image-encode.js");
 
+const VIDEO_EXTS = new Set(["mp4", "mov", "m4v", "webm", "mkv", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "mts", "m2ts", "3gp", "ogv", "mxf"]);
+
 // Nén ảnh WebP để xem trên web (null ngoài Eagle → publish dùng file gốc như trước).
 let encoder;
 const imageEncoder = () => (encoder === undefined ? (encoder = createImageEncoder()) : encoder);
@@ -115,7 +117,9 @@ const shareFolder = async ({ eagle, pub, api, folderId, share, opts, bins, tmpBa
   snapshot.title = titleFor(share, snapshot.source.folderName, title);
   if (!snapshot.items.length) throw new Error("Folder không có item nào");
   const tmpDir = path.join(tmpBase, String(Date.now()));
-  const previews = opts.wantPreviews && bins ? { ...bins, tmpDir } : null;
+  // Bản video cho web luôn được tạo khi có FFmpeg (không phụ thuộc tuỳ chọn "previews" cũ):
+  // video trình duyệt không phát được hoặc quá nặng → MP4 H.264 nhẹ.
+  const previews = bins ? { ...bins, tmpDir } : null;
   const enc = imageEncoder();
   const images = enc ? { encode: enc, tmpDir } : null;
   const res = await pub.publish({
@@ -134,6 +138,13 @@ const shareFolder = async ({ eagle, pub, api, folderId, share, opts, bins, tmpBa
     onProgress,
     signal,
   });
+  if (!bins) {
+    const vids = snapshot.items.filter((it) => VIDEO_EXTS.has(String(it.ext || "").toLowerCase())).length;
+    if (vids) {
+      res.warnings = [...(res.warnings || []),
+        `Không tìm thấy FFmpeg: ${vids} video chưa có bản cho web, có thể không phát được trên iPhone/iPad. Cài FFmpeg Dependency Plugin của Eagle.`];
+    }
+  }
   return { ...res, signature: signature(snapshot) };
 };
 

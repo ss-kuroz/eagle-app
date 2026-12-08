@@ -41,9 +41,8 @@
         <input id="d-originals" type="checkbox"> Upload file gốc, tối đa
         <input id="d-max" type="number" min="0" step="50" class="num"> MB/file <span class="muted small">(0 = không giới hạn; file lớn hơn chỉ có preview)</span>
       </label>
-      <label class="check" id="d-previews-label" title="Video .mov MJPEG/PNG/ProRes… trình duyệt không phát được → MP4 H.264 ≤720p. Cần FFmpeg.">
-        <input id="d-previews" type="checkbox"> Tạo video preview MP4 cho web/điện thoại
-      </label>
+      <input id="d-previews" type="checkbox" hidden>
+      <p class="muted small" id="d-previews-label">Video trình duyệt không phát được (VP9, HEVC, MOV, ProRes…) hoặc quá nặng được tự chuyển sang MP4 H.264 nhẹ để xem trên mọi máy; tải về vẫn là file gốc. Cần FFmpeg.</p>
       <label class="check" title="Khi Eagle đang mở, thêm/xoá/sửa item trong folder là trang share tự cập nhật">
         <input id="d-live" type="checkbox"> Live sync (tự cập nhật khi folder đổi)
       </label>

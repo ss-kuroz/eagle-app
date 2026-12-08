@@ -454,8 +454,15 @@ const openLightbox = (id) => {
     stage.innerHTML = stageHtml(it);
     pzReset();
     // Codec trình duyệt không hỗ trợ → hiện ảnh + nút tải thay cho khung video đen.
-    stage.querySelector("video")?.addEventListener("error", () => {
+    stage.querySelector("video")?.addEventListener("error", (e) => {
       if (stage.dataset.id !== id) return;
+      // Đang xem file gốc mà trình duyệt không phát được → tự chuyển sang bản cho web.
+      const v = e.target;
+      if (it.preview && !v.src.endsWith(fileUrl(it.preview))) {
+        v.src = fileUrl(it.preview);
+        toast("Trình duyệt không phát được file gốc — đang phát bản cho web.", "info");
+        return;
+      }
       stage.innerHTML = `<div class="other">${it.thumb ? `<img src="${fileUrl(it.thumb)}" alt="">` : ""}<span>Trình duyệt không phát được video này.</span>${
         it.file ? `<a href="${fileUrl(it.file, true)}">Tải ${esc(it.ext.toUpperCase())} (${fmtSize(it.size)})</a>` : ""
       }</div>`;
