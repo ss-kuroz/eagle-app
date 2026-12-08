@@ -54,6 +54,9 @@ kiếm và ảnh đang ở đầu màn hình khi cuộn.
 - Người bấm **Sync view** đầu tiên làm chủ (lần đầu hỏi tên để người khác nhận ra). Người
   bấm sau sẽ theo view của chủ. Người theo vẫn tự xem được, nhưng chủ đổi view là bị kéo
   theo; bấm nút sync → **Thôi theo** để xem riêng.
+- **Tên không được trùng** trong cùng một share (không phân biệt hoa thường, giữ dấu nên
+  "An" khác "Ân"; tên của chủ đang tạm mất kết nối vẫn được giữ). Trùng thì trang hỏi tên
+  khác; tên đã lưu mà bị trùng khi mở lại thì tạm hiện là "Khách …" tới khi đổi tên.
 - **Xin làm chủ**: chủ hiện tại nhận thẻ thông báo realtime (nổi cả trên lightbox) để
   **Đồng ý** hoặc **Từ chối**; thẻ hết hạn sau 60 s. Đồng ý thì chủ cũ tự chuyển sang theo
   chủ mới.

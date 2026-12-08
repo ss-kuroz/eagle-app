@@ -585,6 +585,10 @@ const connectLive = () => {
       for (const cell of $("#grid").children) paintStatus(cell.dataset.id);
       paintLbStatus();
       onSync(msg.sync || {}, {});
+    } else if (msg.type === "helloOk") {
+      onHelloOk(msg.name);
+    } else if (msg.type === "nameTaken") {
+      onNameTaken(msg.name);
     } else if (msg.type === "manifest") {
       onManifestNotice(msg);
     } else if (msg.type === "sync") {
@@ -662,20 +666,57 @@ let sendTimer;
 
 const amLeader = () => sync.leader?.id === clientId;
 const wsSend = (o) => ws?.readyState === 1 && ws.send(JSON.stringify(o));
-const sayHello = () => wsSend({ type: "hello", id: clientId, name: myName || `Khách ${clientId.slice(0, 4)}` });
+// Tên không được trùng trong share: server trả helloOk (tên được nhận) hoặc nameTaken.
+let shownName = ""; // tên server đang dùng cho mình (có thể là "Khách …")
+let nameOk = false; // myName đã được server nhận
+let helloWait = null; // resolve(true|false) khi đang chờ server xét tên vừa nhập
+const sayHello = () => {
+  nameOk = false;
+  wsSend({ type: "hello", id: clientId, name: myName });
+};
+const onHelloOk = (name) => {
+  shownName = name;
+  nameOk = Boolean(myName) && name === myName.normalize("NFC");
+  helloWait?.(nameOk);
+  helloWait = null;
+  if (!$("#sync-panel").hidden) renderPanel();
+};
+const onNameTaken = (name) => {
+  if (helloWait) {
+    helloWait(false);
+    helloWait = null;
+  } else {
+    // Nối lại bằng tên đã lưu nhưng có người khác đang dùng.
+    toast(`Tên “${name}” đang có người khác dùng trong share này — bạn đang hiện là khách. Đổi tên trong menu Sync view.`, "info");
+  }
+  nameOk = false;
+};
 const setFollowing = (on) => {
   following = on;
   sessionStorage.setItem(FOLLOW_KEY, on ? "1" : "0");
 };
-const askName = () => {
-  const n = prompt("Tên của bạn (người khác thấy tên này khi sync view):", myName || "");
-  if (!n || !n.trim()) return false;
-  myName = n.trim().slice(0, 40);
-  localStorage.setItem(NAME_KEY, myName);
-  sayHello();
-  return true;
+/** Hỏi tên cho tới khi server nhận (không trùng) hoặc người dùng bấm Huỷ. */
+const askName = async () => {
+  let msg = "Tên của bạn (người khác thấy tên này khi sync view):";
+  for (;;) {
+    const n = prompt(msg, myName || "");
+    if (!n || !n.trim()) return false;
+    myName = n.trim().slice(0, 40);
+    localStorage.setItem(NAME_KEY, myName);
+    if (ws?.readyState !== 1) {
+      toast("Đang mất kết nối realtime — thử lại sau giây lát.");
+      return false;
+    }
+    const ok = await new Promise((resolve) => {
+      helloWait = resolve;
+      sayHello();
+      setTimeout(() => helloWait === resolve && (helloWait = null, resolve(false)), 8000);
+    });
+    if (ok) return true;
+    msg = `Tên “${myName}” đã có người dùng trong share này. Chọn tên khác:`;
+  }
 };
-const ensureName = () => Boolean(myName) || askName();
+const ensureName = async () => nameOk || askName();
 
 /** Ảnh đầu tiên còn thấy dưới header — người theo cuộn tới đúng ảnh đó. */
 const topCell = () => {
@@ -808,7 +849,8 @@ const renderPanel = () => {
   } else {
     html = `<p>Chưa ai dẫn view.</p><button data-act="lead">Làm chủ sync view</button>`;
   }
-  panel.innerHTML = `${html}<button data-act="name" class="link">Tên: ${esc(myName || "chưa đặt")} — đổi</button>`;
+  const nm = nameOk ? myName : shownName ? `${shownName} (chưa đặt tên riêng)` : "chưa đặt";
+  panel.innerHTML = `${html}<button data-act="name" class="link">Tên: ${esc(nm)} — đổi</button>`;
 };
 
 const openPanel = (anchor) => {
@@ -822,12 +864,12 @@ const openPanel = (anchor) => {
 };
 const closePanel = () => ($("#sync-panel").hidden = true);
 
-const onSyncButton = (e) => {
+const onSyncButton = async (e) => {
   const btn = e.currentTarget;
   if (!$("#sync-panel").hidden) return closePanel();
   if (!sync.leader) {
     // Người bấm đầu tiên làm chủ.
-    if (ensureName()) wsSend({ type: "lead" });
+    if (await ensureName()) wsSend({ type: "lead" });
     return;
   }
   if (!amLeader() && !following) return startFollow(); // có chủ rồi → bấm là theo
@@ -835,16 +877,16 @@ const onSyncButton = (e) => {
 };
 $("#sync-btn").addEventListener("click", onSyncButton);
 $("#lb-sync").addEventListener("click", onSyncButton);
-$("#sync-panel").addEventListener("click", (e) => {
+$("#sync-panel").addEventListener("click", async (e) => {
   const act = e.target.closest("[data-act]")?.dataset.act;
   if (!act) return;
-  if (act === "name") return askName() && renderPanel();
+  if (act === "name") return (await askName()) && renderPanel();
   closePanel();
   if (act === "release") wsSend({ type: "release" });
   else if (act === "unfollow") stopFollow();
   else if (act === "follow") startFollow();
-  else if (act === "lead") ensureName() && wsSend({ type: "lead" });
-  else if (act === "request" && ensureName()) wsSend({ type: "request" });
+  else if (act === "lead") (await ensureName()) && wsSend({ type: "lead" });
+  else if (act === "request" && (await ensureName())) wsSend({ type: "request" });
 });
 document.addEventListener("pointerdown", (e) => {
   const panel = $("#sync-panel");

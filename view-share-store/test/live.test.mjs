@@ -162,3 +162,48 @@ test("sync view: lead, follow, view, xin/từ chối/đồng ý, chủ rời", a
     s.close();
   }
 });
+
+test("tên không được trùng trong share (không phân biệt hoa thường, kể cả chủ đang mất kết nối)", async () => {
+  const s = await setup({ leaderGraceMs: 500 });
+  withAuth(s.server);
+  try {
+    await s.putManifest();
+    const [a, b, c] = [await s.client(), await s.client(), await s.client()];
+    a.send({ type: "hello", id: "aaaaaa01", name: "An" });
+    await sleep(50);
+    assert.equal(a.last("helloOk").name, "An");
+    b.send({ type: "hello", id: "bbbbbb01", name: "  an " }); // trùng (hoa thường + khoảng trắng)
+    await sleep(50);
+    assert.equal(b.last("nameTaken").name, "an");
+    assert.equal(b.last("helloOk"), undefined);
+    b.send({ type: "hello", id: "bbbbbb01", name: "Ân" }); // khác dấu → hợp lệ
+    await sleep(50);
+    assert.equal(b.last("helloOk").name, "Ân");
+    b.send({ type: "hello", id: "bbbbbb01", name: "AN" }); // đổi sang tên trùng → giữ tên cũ
+    await sleep(50);
+    assert.equal(b.msgs.filter((m) => m.type === "nameTaken").length, 2);
+    b.send({ type: "follow", on: true });
+    a.send({ type: "lead" });
+    await sleep(50);
+    assert.equal(b.last("sync").sync.leader.name, "An");
+    // tên trống → tên khách
+    c.send({ type: "hello", id: "cccccc01", name: "" });
+    await sleep(50);
+    assert.equal(c.last("helloOk").name, "Khách cccc");
+    // chủ mất kết nối: tên vẫn được giữ trong thời gian ân hạn
+    a.ws.close();
+    await sleep(80);
+    c.send({ type: "hello", id: "cccccc01", name: "an" });
+    await sleep(50);
+    assert.equal(c.last("nameTaken").name, "an");
+    // chủ quay lại (cùng id) dùng lại được tên của mình
+    const a2 = await s.client();
+    a2.send({ type: "hello", id: "aaaaaa01", name: "An" });
+    await sleep(50);
+    assert.equal(a2.last("helloOk").name, "An");
+    assert.equal(a2.last("sync").sync.online, true);
+    for (const x of [a2, b, c]) x.ws.close();
+  } finally {
+    s.close();
+  }
+});

@@ -10,6 +10,8 @@
  *   setStatus { item, status }  "todo"|"done"|"hold" → broadcast { type: "set", item, status, at }
  *   hello { id, name } · lead · follow { on } · view { view } · release · request ·
  *   answer { reqId, ok }  — giống hệt giao thức cũ (xem README Worker, mục Sync view)
+ * hello: tên trùng (không phân biệt hoa thường) với người khác trong share → { type: "nameTaken" }
+ *   và giữ tên cũ/tên khách; hợp lệ → { type: "helloOk", name }. Tên trống → "Khách <4 ký tự id>".
  * Server → client: sync { sync, ended?, handover? } · view · request · requestSent ·
  *   requestClosed · answer · manifest { updatedAt } | { deleted } · error { message, item? }
  * Chủ mất kết nối giữ quyền LEADER_GRACE_MS; lời xin hết hạn sau REQUEST_TTL_MS (chỉ trong RAM).
@@ -25,7 +27,9 @@ export const REQUEST_TTL_MS = 60000;
 const MAX_VIEW_BYTES = 8192;
 const SAVE_DELAY_MS = 300;
 
-const cleanName = (s) => String(s || "").replace(/\s+/g, " ").trim().slice(0, 40);
+const cleanName = (s) => String(s || "").normalize("NFC").replace(/\s+/g, " ").trim().slice(0, 40);
+/** Khoá so trùng tên: không phân biệt hoa thường, giữ dấu ("An" ≠ "Ân"). */
+const nameKey = (s) => cleanName(s).toLocaleLowerCase("vi");
 
 export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS }) => {
   const rooms = new Map(); // id → room
@@ -144,7 +148,25 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
       case "hello": {
         if (!ID_RE.test(String(msg.id || ""))) return err("clientId không hợp lệ");
         conn.cid = msg.id;
-        conn.name = cleanName(msg.name) || "Khách";
+        // Tên không được trùng với người khác trong share (kể cả chủ đang tạm mất kết nối).
+        const takenBy = (name) =>
+          [...room.conns].some((c) => c !== conn && c.cid && c.cid !== conn.cid && c.name && nameKey(c.name) === nameKey(name)) ||
+          Boolean(L && L.id !== conn.cid && nameKey(L.name) === nameKey(name));
+        const wanted = cleanName(msg.name);
+        if (wanted && takenBy(wanted)) {
+          // Giữ tên cũ của kết nối này nếu còn hợp lệ, không thì tên khách.
+          if (!conn.name || takenBy(conn.name)) conn.name = "";
+          send(conn, { type: "nameTaken", name: wanted });
+        } else if (wanted) {
+          conn.name = wanted;
+        }
+        if (!conn.name) {
+          const base = `Khách ${conn.cid.slice(0, 4)}`;
+          let guest = base;
+          for (let n = 2; takenBy(guest); n++) guest = `${base} (${n})`;
+          conn.name = guest;
+        }
+        if (!wanted || conn.name === wanted) send(conn, { type: "helloOk", name: conn.name });
         if (L?.id === conn.cid) {
           clearTimeout(room.grace);
           if (L.name !== conn.name) {
