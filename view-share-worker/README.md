@@ -8,7 +8,7 @@ cài Eagle.
 Plugin Eagle ──Tailscale (LAN ~334 Mbit/s)──▶ server: eagle-view-share-store :8791
                                                    /var/lib/eagle-view-share
 Người xem ──▶ Worker eagle-view-share ──VPC service eagle-view-share-store──▶ Cloudflare Tunnel ──▶ 127.0.0.1:8791
-              (edge cache cho share không mật khẩu)
+              (edge cache cho mọi share; share có mật khẩu kiểm cookie trước)
 ```
 
 - File và manifest nằm trên **server** (`../view-share-store/`), không còn dùng R2.
@@ -154,17 +154,21 @@ Plugin nén lúc publish / live sync, file gốc vẫn upload nguyên vẹn:
   `{ type: "manifest" }` qua WebSocket (không request Worker nào); viewer tải lại với
   `?want=<updatedAt>` để bỏ qua cache cũ (thực đo local ~0,1 s). Viewer chỉ còn hỏi
   `?since=` làm dự phòng: 5 phút khi đang nối realtime, 15 s khi mất kết nối.
-- **Manifest**: cache trong isolate 2 s, rồi Cache API của colo 3 s. Không có tin báo thì
-  đổi, ngừng share hoặc đặt mật khẩu có hiệu lực sau tối đa ~5 s. Khi cache trúng, đọc manifest mất
-  ~0–30 ms; khi trượt thì phải hỏi kho qua VPC, ~120–340 ms.
-- **File** của share không mật khẩu được lưu trong `caches.default` theo URL chuẩn,
-  immutable 1 năm (vì key có version). Request có Range mà cache trượt thì được chuyển
+- **Manifest**: ≤ 5 s coi là mới; 5–30 s thì trả ngay bản đang có và làm mới ở nền
+  (stale-while-revalidate), nên request file gần như không bao giờ phải chờ một vòng VPC
+  (~120–340 ms). Các request đồng thời (lưới tải 100 ảnh cùng lúc) dùng chung một lần hỏi kho.
+  Không có tin báo thì đổi, ngừng share hoặc đặt mật khẩu có hiệu lực sau tối đa ~30 s.
+- **File** được lưu trong `caches.default`, immutable 1 năm (vì key có version). Share có
+  mật khẩu cũng cache ở edge: Worker kiểm cookie trước rồi mới đọc cache, key nằm ở host
+  nội bộ (`pw-files.internal`) và trình duyệt vẫn nhận `private`. Request có Range mà cache trượt thì được chuyển
   thẳng cho kho, đồng thời kéo bản đầy đủ về cache ở nền (object ≤ 200 MB). Trước khi
   trả bất kỳ file nào, Worker luôn kiểm manifest: share đã ngừng hoặc item đã bỏ trả 404
   dù edge vẫn còn bản cache. Header `x-vs-cache` (hit/miss/bypass) và `server-timing`
   giúp đo độ trễ.
-- server tắt hoặc tunnel đứt → `/api/view` và `/f` trả 503 "Kho trên server đang không
-  truy cập được"; trang `/s/` vẫn mở và báo lỗi.
+- server tắt hoặc tunnel đứt → Worker dùng manifest cuối cùng đọc được (giữ 7 ngày ở colo,
+  thử lại kho mỗi 10 s) nên ảnh/video **đã có ở edge vẫn xem được**; realtime (status, ghi
+  chú, Sync view) tạm ngưng. Share chưa từng được mở ở colo đó, hoặc file chưa cache, trả
+  503 "Kho trên server đang không truy cập được".
 
 ## Deploy
 

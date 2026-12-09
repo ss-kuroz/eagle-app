@@ -5,7 +5,13 @@
  *
  * Contract:
  *   createImageEncoder() → encode(filePath, { maxEdge, quality }) → Promise<
- *     { buf: Buffer, w, h, srcW, srcH } | null >   (null = không giải mã được / không có canvas)
+ *     { buf: Buffer, w, h, srcW, srcH } | null >   (null = định dạng không hỗ trợ)
+ *   Giải mã / mã hoá lỗi → throw (publish ghi cảnh báo, lần sync sau thử lại), không trả null
+ *   lặng lẽ như trước.
+ *
+ * Eagle 4.0 = Electron 22 / Chrome 108: createImageBitmap chưa nhận imageOrientation
+ * "from-image" (TypeError) → thử lại không có tuỳ chọn đó (Chrome 108 mặc định vẫn xoay
+ * theo EXIF). resize* lỗi → thu nhỏ bằng drawImage. OffscreenCanvas lỗi → canvas DOM.
  *
  * Chỉ chạy trong renderer có DOM (plugin Eagle). Trong Node thuần createImageEncoder() trả
  * null và publish bỏ qua bước nén (dùng file gốc như trước).
@@ -19,6 +25,41 @@ const MIME = {
   avif: "image/avif", bmp: "image/bmp", gif: "image/gif",
 };
 
+/** createImageBitmap, bỏ dần tuỳ chọn trình duyệt cũ không hiểu. */
+const decode = async (blob, extra = {}) => {
+  let last;
+  for (const opts of [{ imageOrientation: "from-image", ...extra }, extra]) {
+    try {
+      return await createImageBitmap(blob, opts);
+    } catch (err) {
+      last = err;
+    }
+  }
+  throw new Error(`không giải mã được ảnh (${last?.message || last})`);
+};
+
+const toWebp = async (bmp, w, h, quality) => {
+  const draw = (canvas) => {
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bmp, 0, 0, w, h); // bmp chưa thu nhỏ (resize lỗi) thì drawImage thu nhỏ
+    return canvas;
+  };
+  let out = null;
+  try {
+    out = await draw(new OffscreenCanvas(w, h)).convertToBlob({ type: "image/webp", quality });
+  } catch {
+    if (typeof document !== "undefined") {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      out = await new Promise((resolve) => draw(c).toBlob(resolve, "image/webp", quality));
+    }
+  }
+  if (!out || out.type !== "image/webp") throw new Error("trình duyệt không mã hoá được WebP");
+  return out;
+};
+
 const createImageEncoder = () => {
   if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas !== "function") return null;
   return async (filePath, { maxEdge = 2560, quality = 0.85 } = {}) => {
@@ -26,12 +67,7 @@ const createImageEncoder = () => {
     const type = MIME[ext];
     if (!type) return null;
     const blob = new Blob([await fs.promises.readFile(filePath)], { type });
-    let src;
-    try {
-      src = await createImageBitmap(blob, { imageOrientation: "from-image" });
-    } catch {
-      return null;
-    }
+    const src = await decode(blob);
     const srcW = src.width;
     const srcH = src.height;
     const k = Math.min(1, maxEdge / Math.max(srcW, srcH));
@@ -40,14 +76,11 @@ const createImageEncoder = () => {
     let bmp = src;
     if (k < 1) {
       // Thu nhỏ bằng bộ lọc chất lượng cao của trình duyệt (đẹp hơn drawImage thường).
-      bmp = await createImageBitmap(blob, { imageOrientation: "from-image", resizeWidth: w, resizeHeight: h, resizeQuality: "high" });
-      src.close();
+      bmp = await decode(blob, { resizeWidth: w, resizeHeight: h, resizeQuality: "high" }).catch(() => src);
+      if (bmp !== src) src.close();
     }
-    const canvas = new OffscreenCanvas(w, h);
-    canvas.getContext("2d").drawImage(bmp, 0, 0);
+    const out = await toWebp(bmp, w, h, quality);
     bmp.close();
-    const out = await canvas.convertToBlob({ type: "image/webp", quality });
-    if (out.type !== "image/webp") return null; // trình duyệt không mã hoá được WebP
     return { buf: Buffer.from(await out.arrayBuffer()), w, h, srcW, srcH };
   };
 };

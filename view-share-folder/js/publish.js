@@ -201,9 +201,10 @@ const buildManifest = (snapshot, { originals = true, maxOriginalBytes = 0 } = {}
  */
 const THUMB_EDGE = 800;
 const DISPLAY_EDGE = 2560;
-const ENCODE_VERSION = "e1";
+const ENCODE_VERSION = "e2"; // e2: nén lại ảnh mà e1 lặng lẽ bỏ qua trên Eagle 4.0 (Chrome 108)
 const makeImageVariants = async ({ images, manifest, uploads, prev, encode, tmpDir, signal, onProgress }) => {
   const warnings = [];
+  const failed = [];
   const todo = [];
   for (const im of images) {
     const item = manifest.items[im.id];
@@ -250,14 +251,17 @@ const makeImageVariants = async ({ images, manifest, uploads, prev, encode, tmpD
           item.display = key;
         }
       }
-      item.ev = im.ev;
+      item.ev = im.ev; // chỉ ghi khi thành công → lỗi thì lần sync sau thử lại
     } catch (err) {
       if (signal?.aborted) throw err;
-      warnings.push(`${item.name}: nén ảnh lỗi — ${err.message}`);
+      failed.push(`${item.name}: ${err.message}`);
     }
     done++;
   }
   onProgress({ phase: "optimize", done, total: todo.length });
+  if (failed.length) {
+    warnings.push(`Không nén được ${failed.length} ảnh (web dùng file gốc, lần sync sau thử lại): ${failed.slice(0, 3).join("; ")}${failed.length > 3 ? "; …" : ""}`);
+  }
   return warnings;
 };
 

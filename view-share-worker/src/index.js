@@ -16,10 +16,13 @@
  *                                 trên kho (/internal/live/:id qua VPC): 1 request mỗi lần nối,
  *                                 mọi tin nhắn sau đó chạy trên kuro, không qua Worker.
  *
- * Cache: share không mật khẩu → Cache API (caches.default) theo URL chuẩn, immutable
- * (key có version). Mọi request vẫn đọc manifest trước (cache isolate + colo, ≤ 5 s) và
- * chỉ phục vụ key manifest còn tham chiếu — share đã ngừng / item đã bỏ không bao giờ
- * được trả từ cache. Range miss → chuyển thẳng range cho kho + làm ấm cache nền.
+ * Cache: file → Cache API (caches.default), immutable (key có version); share có mật khẩu
+ * kiểm cookie trước rồi mới đọc cache (key ở host nội bộ). Mọi request đọc manifest trước
+ * và chỉ phục vụ key manifest còn tham chiếu. Manifest: ≤ 5 s là mới, 5–30 s trả bản đang có
+ * + làm mới nền, các request đồng thời dùng chung một lần hỏi kho → share đã ngừng / item
+ * đã bỏ hết được phục vụ sau ≤ 30 s. Kho không truy cập được → dùng manifest cuối cùng đọc
+ * được (≤ 7 ngày) để vẫn xem được ảnh đã có ở edge. Range miss → chuyển thẳng range cho kho
+ * + làm ấm cache nền.
  *
  * Secret ADMIN_TOKEN = EAGLE_VIEW_SHARE_TOKEN: bearer gọi kho + khoá HMAC cookie.
  * Mật khẩu: PBKDF2-SHA256 (kho băm, Worker kiểm); cookie = HMAC(ADMIN_TOKEN, id:hash).
@@ -29,9 +32,13 @@
 const SHARE_ID_RE = /^[A-Za-z0-9_-]{6,40}$/;
 const FILE_KEY_RE = /^i\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_.-]{1,64}\/(thumb|file|preview|display)(-[a-z0-9]{1,8})?\.[a-z0-9]{1,10}$/;
 const STORE_ORIGIN = "http://127.0.0.1:8791";
-// Manifest: isolate 2 s + Cache API colo 3 s → đổi/ngừng share có hiệu lực sau ≤ 5 s.
-const ISOLATE_TTL_MS = 2000;
-const COLO_TTL_S = 3;
+// Manifest: ≤ 5 s coi là mới; 5–30 s trả ngay bản đang có rồi làm mới nền (stale-while-
+// revalidate) → request file không phải chờ một vòng VPC; > 30 s thì chờ bản mới. Kho không
+// truy cập được → dùng bản cuối cùng đọc được (giữ 7 ngày ở Cache API của colo).
+const FRESH_MS = 5000;
+const STALE_MS = 30000;
+const KEEP_S = 7 * 86400;
+const DOWN_BACKOFF_MS = 10000; // kho vừa lỗi → khỏi thử lại ngay ở mỗi request
 const CACHE_MAX_BYTES = 200 * 1024 * 1024; // object lớn hơn không đưa vào edge cache
 const NO_SANDBOX = new Set(["pdf"]);
 
@@ -103,27 +110,70 @@ const manifestCache = new Map(); // id → { m, at }
  */
 const manifestKey = (id) => new Request(`https://manifest.internal/${encodeURIComponent(id)}`);
 
-const loadManifest = async (env, id, { fresh = false } = {}) => {
-  const hit = manifestCache.get(id);
-  if (!fresh && hit && Date.now() - hit.at < ISOLATE_TTL_MS) return hit.m;
-  const ckey = manifestKey(id);
-  const cached = fresh ? null : await caches.default.match(ckey).catch(() => null);
-  let m;
-  if (cached) {
-    m = cached.status === 404 ? null : await cached.json();
-  } else {
-    const res = await storeFetch(env, `/internal/manifest/${encodeURIComponent(id)}`);
-    // 401 (token Worker ≠ token kho) hay 5xx đều là lỗi cấu hình/kho, không phải "share không có".
-    if (res.status !== 200 && res.status !== 404) throw new StoreDown(`kho trả HTTP ${res.status}`);
-    const text = res.status === 404 ? "null" : await res.text();
-    m = JSON.parse(text);
-    await caches.default
-      .put(ckey, new Response(text, { status: res.status === 404 ? 404 : 200, headers: { "cache-control": `max-age=${COLO_TTL_S}` } }))
-      .catch(() => {});
-  }
-  manifestCache.set(id, { m, at: Date.now() });
+const inflight = new Map(); // id → Promise<manifest>: 100 ảnh cùng lúc chỉ hỏi kho 1 lần
+let storeDownAt = 0;
+
+const remember = (id, m, at) => {
+  manifestCache.set(id, { m, at });
   if (manifestCache.size > 500) manifestCache.delete(manifestCache.keys().next().value);
-  return m;
+};
+
+const fetchManifest = (env, id) => {
+  if (inflight.has(id)) return inflight.get(id);
+  const p = (async () => {
+    let res;
+    try {
+      res = await storeFetch(env, `/internal/manifest/${encodeURIComponent(id)}`);
+      // 401 (token Worker ≠ token kho) hay 5xx đều là lỗi cấu hình/kho, không phải "share không có".
+      if (res.status !== 200 && res.status !== 404) throw new StoreDown(`kho trả HTTP ${res.status}`);
+    } catch (err) {
+      if (err instanceof StoreDown) storeDownAt = Date.now();
+      throw err;
+    }
+    const text = res.status === 404 ? "null" : await res.text();
+    const m = JSON.parse(text);
+    const at = Date.now();
+    remember(id, m, at);
+    await caches.default
+      .put(manifestKey(id), new Response(text, { headers: { "cache-control": `max-age=${KEEP_S}`, "x-at": String(at) } }))
+      .catch(() => {});
+    return m;
+  })().finally(() => inflight.delete(id));
+  inflight.set(id, p);
+  return p;
+};
+
+/**
+ * fresh: bỏ qua cache (viewer vừa được báo manifest mới qua WebSocket). ctx: để làm mới nền.
+ * Share đã ngừng / item đã bỏ hết được phục vụ sau ≤ 30 s (khi kho còn sống).
+ */
+const loadManifest = async (env, id, { fresh = false, ctx = null } = {}) => {
+  if (fresh) return fetchManifest(env, id);
+  let hit = manifestCache.get(id);
+  if (!hit || Date.now() - hit.at >= FRESH_MS) {
+    const cached = await caches.default.match(manifestKey(id)).catch(() => null);
+    const at = Number(cached?.headers.get("x-at")) || 0;
+    if (cached && at > (hit?.at || 0)) {
+      hit = { m: await cached.json(), at };
+      remember(id, hit.m, at);
+    }
+  }
+  const age = hit ? Date.now() - hit.at : Infinity;
+  if (age < FRESH_MS) return hit.m;
+  const downRecently = Date.now() - storeDownAt < DOWN_BACKOFF_MS;
+  if (hit && (age < STALE_MS || downRecently)) {
+    if (!downRecently) {
+      const p = fetchManifest(env, id).catch(() => {});
+      ctx?.waitUntil(p);
+    }
+    return hit.m;
+  }
+  try {
+    return await fetchManifest(env, id);
+  } catch (err) {
+    if (err instanceof StoreDown && hit) return hit.m; // kho sập: vẫn xem được những gì đã cache
+    throw err;
+  }
 };
 
 const referencedKeys = (m) => {
@@ -165,10 +215,17 @@ const decorate = (res, { key, m, dl }) => {
   return new Response(res.body, { status: res.status, headers });
 };
 
+/** Bản đưa vào Cache API luôn public/immutable (key có version); header gửi trình duyệt do decorate quyết. */
+const forCache = (res) => {
+  const out = new Response(res.body, res);
+  out.headers.set("cache-control", "public, max-age=31536000, immutable");
+  return out;
+};
+
 const serveFile = async (req, env, ctx, id, key, url) => {
   if (!SHARE_ID_RE.test(id) || !FILE_KEY_RE.test(key)) return fail(404, "không có file");
   const t0 = Date.now();
-  const m = await loadManifest(env, id);
+  const m = await loadManifest(env, id, { ctx });
   const tManifest = Date.now() - t0;
   if (!m || !referencedKeys(m).has(key)) return fail(404, "không có file");
   if (!(await isUnlocked(req, env, id, m))) return fail(401, "cần mật khẩu");
@@ -176,8 +233,10 @@ const serveFile = async (req, env, ctx, id, key, url) => {
   const dl = url.searchParams.get("dl") === "1";
   const range = req.headers.get("range");
   const head = req.method === "HEAD";
-  const cacheable = !m.passwordHash && !dl;
-  const canonical = `${url.origin}/f/${id}/${key}`;
+  // Share có mật khẩu cũng cache ở edge: cookie đã kiểm ở trên, key nằm ở host nội bộ nên
+  // không request nào tới thẳng được; trình duyệt vẫn nhận cache-control private.
+  const cacheable = !dl;
+  const canonical = m.passwordHash ? `https://pw-files.internal/f/${id}/${key}` : `${url.origin}/f/${id}/${key}`;
   const keyed = (r) => new Request(canonical, r ? { headers: { range: r } } : {});
 
   if (cacheable && !head) {
@@ -206,12 +265,12 @@ const serveFile = async (req, env, ctx, id, key, url) => {
   if (cacheable && !head) {
     const size = Number((up.headers.get("content-range") || "").split("/")[1] || up.headers.get("content-length") || 0);
     if (up.status === 200 && size <= CACHE_MAX_BYTES) {
-      ctx.waitUntil(caches.default.put(keyed(null), res.clone()).catch(() => {}));
+      ctx.waitUntil(caches.default.put(keyed(null), forCache(res.clone())).catch(() => {}));
     } else if (up.status === 206 && size && size <= CACHE_MAX_BYTES) {
       // Tua video: trả range ngay, kéo bản đầy đủ về cache ở nền cho lần sau.
       ctx.waitUntil(
         storeFetch(env, path)
-          .then((full) => (full.status === 200 ? caches.default.put(keyed(null), decorate(full, { key, m, dl: false })) : null))
+          .then((full) => (full.status === 200 ? caches.default.put(keyed(null), forCache(decorate(full, { key, m, dl: false }))) : null))
           .catch(() => {}),
       );
     }
@@ -223,12 +282,12 @@ const serveFile = async (req, env, ctx, id, key, url) => {
 
 const escapeAttr = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-const serveViewer = async (req, env, id, url) => {
+const serveViewer = async (req, env, ctx, id, url) => {
   const page = await env.ASSETS.fetch(new Request(new URL("/viewer.html", url)));
   let m = null;
   let down = false;
   try {
-    m = SHARE_ID_RE.test(id) ? await loadManifest(env, id) : null;
+    m = SHARE_ID_RE.test(id) ? await loadManifest(env, id, { ctx }) : null;
   } catch (err) {
     if (!(err instanceof StoreDown)) throw err;
     down = true; // trang vẫn mở; viewer.js sẽ hiện lỗi kho
@@ -260,12 +319,12 @@ const serveViewer = async (req, env, id, url) => {
     );
 };
 
-const handleView = async (req, env, parts) => {
+const handleView = async (req, env, ctx, parts) => {
   const id = parts[0];
   if (!SHARE_ID_RE.test(id || "")) return fail(404, "share không tồn tại");
-  let m = await loadManifest(env, id);
+  let m = await loadManifest(env, id, { ctx });
   const want = Number(new URL(req.url).searchParams.get("want") || 0);
-  if (want && m && Number(m.updatedAt) < want) m = await loadManifest(env, id, { fresh: true });
+  if (want && m && Number(m.updatedAt) < want) m = await loadManifest(env, id, { fresh: true }).catch((err) => (err instanceof StoreDown ? m : Promise.reject(err)));
   if (!m) return fail(404, "share không tồn tại");
 
   if (parts[1] === "unlock" && req.method === "POST") {
@@ -307,11 +366,11 @@ export default {
     const url = new URL(req.url);
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     try {
-      if (parts[0] === "api" && parts[1] === "view") return await handleView(req, env, parts.slice(2));
+      if (parts[0] === "api" && parts[1] === "view") return await handleView(req, env, ctx, parts.slice(2));
       if (parts[0] === "f" && parts.length >= 3 && (req.method === "GET" || req.method === "HEAD")) {
         return await serveFile(req, env, ctx, parts[1], parts.slice(2).join("/"), url);
       }
-      if (parts[0] === "s" && parts.length === 2 && req.method === "GET") return await serveViewer(req, env, parts[1], url);
+      if (parts[0] === "s" && parts.length === 2 && req.method === "GET") return await serveViewer(req, env, ctx, parts[1], url);
       if (url.pathname === "/") return env.ASSETS.fetch(new Request(new URL("/index.html", url), req));
       return env.ASSETS.fetch(req);
     } catch (err) {
