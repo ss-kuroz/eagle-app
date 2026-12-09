@@ -348,6 +348,32 @@ const pzApply = () => {
   const stage = $("#lb-stage");
   stage.classList.toggle("zoomed", pz.k > 1.001);
   if (el) el.style.transform = pz.k > 1.001 || pz.x || pz.y ? `translate(${pz.x}px, ${pz.y}px) scale(${pz.k})` : "";
+  sendView(); // chủ Sync view: người theo zoom/pan theo
+};
+/** Zoom hiện tại dạng không phụ thuộc màn hình: k + điểm ảnh (tỉ lệ 0..1) đang ở giữa khung. */
+const zoomState = () => {
+  const el = pzEl();
+  if (!el || pz.k <= 1.001) return null;
+  const S = $("#lb-stage").getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  const r3 = (n) => Math.round(n * 1000) / 1000;
+  return { k: r3(pz.k), u: r3((S.left + S.width / 2 - r.left) / r.width), v: r3((S.top + S.height / 2 - r.top) / r.height) };
+};
+const applyLbZoom = (z) => {
+  const el = pzEl();
+  if (!el) return;
+  if (!z) return pz.k > 1.001 || pz.x || pz.y ? pzReset() : undefined;
+  const img = el.firstElementChild;
+  const S = $("#lb-stage").getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  const L = r.left - pz.x;
+  const T = r.top - pz.y;
+  const cx = S.left + S.width / 2;
+  const cy = S.top + S.height / 2;
+  pz.k = z.k;
+  pz.x = cx - L - z.k * z.u * img.clientWidth;
+  pz.y = cy - T - z.k * z.v * img.clientHeight;
+  pzZoomAt(z.k, cx, cy); // kẹp để ảnh không trôi khỏi khung (màn người theo có thể khác cỡ)
 };
 const pzReset = () => {
   pz.k = 1;
@@ -876,6 +902,30 @@ let wsRetry = 0;
 let wsTimer;
 let pingTimer;
 let wsEverOpen = false;
+let lastRx = 0;
+const WS_PING_MS = 15000;
+const WS_DEAD_MS = 40000; // không nhận được gì (kể cả pong) quá lâu → socket chết ngầm
+/** Bỏ socket chết ngầm (đổi mạng, máy ngủ…) và nối lại ngay, không chờ onclose. */
+const killLive = (sock) => {
+  if (ws !== sock) return;
+  ws = null;
+  clearInterval(pingTimer);
+  try {
+    sock.close();
+  } catch {
+    /* đã đóng */
+  }
+  setLive(false);
+  connectLive();
+};
+/** Mở lại tab: socket trông vẫn mở nhưng có thể đã chết → ping, 4 s không trả lời thì nối lại. */
+const probeLive = () => {
+  if (!ws || ws.readyState !== 1) return connectLive();
+  const sock = ws;
+  const at = Date.now();
+  sock.send("ping");
+  setTimeout(() => lastRx < at && killLive(sock), 4000);
+};
 const setLive = (on) => {
   $("#live").dataset.on = on ? "1" : "0";
   $("#live").title = on ? "Status cập nhật realtime" : "Mất kết nối realtime — đang nối lại…";
@@ -888,8 +938,13 @@ const connectLive = () => {
   sock.onopen = () => {
     wsRetry = 0;
     setLive(true);
+    lastRx = Date.now();
     clearInterval(pingTimer);
-    pingTimer = setInterval(() => sock.readyState === 1 && sock.send("ping"), 25000);
+    pingTimer = setInterval(() => {
+      if (ws !== sock || document.hidden) return; // tab ẩn: timer bị bóp, kiểm khi mở lại
+      if (Date.now() - lastRx > WS_DEAD_MS) return killLive(sock);
+      if (sock.readyState === 1) sock.send("ping");
+    }, WS_PING_MS);
     sayHello();
     if (following) wsSend({ type: "follow", on: true });
     lastSent = "";
@@ -899,6 +954,7 @@ const connectLive = () => {
     wsEverOpen = true;
   };
   sock.onmessage = (e) => {
+    lastRx = Date.now();
     if (e.data === "pong") return;
     let msg;
     try {
@@ -922,6 +978,15 @@ const connectLive = () => {
       for (const cell of $("#grid").children) paintStatus(cell.dataset.id);
       paintLbStatus();
       onSync(msg.sync || {}, {});
+      if (amLeader()) {
+        // Đổi view lúc mất mạng không tới được server → gửi lại trạng thái hiện tại.
+        lastSent = "";
+        sendView(true);
+        sendMedia();
+      } else if (following && sync.view) {
+        applyView(sync.view);
+        applyMedia(lastMedia);
+      }
     } else if (msg.type === "note") {
       onNote(msg.item, msg.note);
     } else if (msg.type === "noteConflict") {
@@ -993,7 +1058,8 @@ const connectLive = () => {
   };
 };
 // Điện thoại tắt màn hình thường cắt socket → mở lại tab là nối ngay, nhận snapshot mới.
-document.addEventListener("visibilitychange", () => !document.hidden && connectLive());
+document.addEventListener("visibilitychange", () => !document.hidden && probeLive());
+window.addEventListener("online", probeLive);
 
 // ---------------------------------------------------------------- sync view
 
@@ -1121,6 +1187,8 @@ const currentView = () => {
     q: $("#search").value,
     tags: [...activeTags],
     top: i ? null : topCell(),
+    info: i ? !$("#lb-meta").hidden : false,
+    z: i ? zoomState() : null,
   };
 };
 const sendView = (now = false) => {
@@ -1148,18 +1216,49 @@ const applyView = (v) => {
   for (const t of v.tags || []) activeTags.add(t);
   const f = v.f && folderById.has(v.f) ? v.f : M.root.id;
   const i = v.i && M.items[v.i] ? v.i : null;
+  // Chủ đang xem item/folder mà manifest của mình chưa có → tải manifest mới rồi áp lại.
+  if ((v.i && !i) || (v.f && !folderById.has(v.f))) refetchForView();
   const cur = readHash();
   if (cur.f !== f || (cur.i || null) !== i) {
     lbPushed = false;
     writeHash({ f, i }, false);
   } else render();
-  if (!i) {
-    requestAnimationFrame(() => {
-      const c = v.top && $(`#grid .cell[data-id="${CSS.escape(v.top)}"]`);
-      scrollTo({ top: c ? c.getBoundingClientRect().top + scrollY - $("#top").offsetHeight - 6 : 0 });
-    });
-  }
+  requestAnimationFrame(() => {
+    if (!i) return anchorTop(v);
+    if ($("#lb-stage").dataset.id !== i) return;
+    if ($("#lb-meta").hidden === Boolean(v.info)) {
+      $("#lb-meta").hidden = !v.info;
+      refit();
+    }
+    applyLbZoom(v.z);
+  });
 };
+const anchorTop = (v) => {
+  const c = v.top && $(`#grid .cell[data-id="${CSS.escape(v.top)}"]`);
+  const y = c ? c.getBoundingClientRect().top + scrollY - $("#top").offsetHeight - 6 : 0;
+  if (Math.abs(y - scrollY) > 2) scrollTo({ top: y });
+};
+let refetching = false;
+const refetchForView = async () => {
+  if (refetching) return;
+  refetching = true;
+  try {
+    await poll();
+  } finally {
+    refetching = false;
+  }
+  const v = sync.view;
+  if (following && !amLeader() && v && (!v.i || M.items[v.i]) && (!v.f || folderById.has(v.f))) applyView(v);
+};
+const isFollowing = () => following && !amLeader() && sync.leader;
+// Ảnh trong lưới tải dần làm layout xê dịch / xoay màn hình → neo lại đúng ô chủ đang xem.
+let anchorRaf = 0;
+new ResizeObserver(() => {
+  if (!isFollowing() || !sync.view || sync.view.i || !$("#lb").hidden) return;
+  cancelAnimationFrame(anchorRaf);
+  anchorRaf = requestAnimationFrame(() => anchorTop(sync.view));
+}).observe($("#grid"));
+window.addEventListener("resize", () => isFollowing() && sync.view?.i && requestAnimationFrame(() => applyLbZoom(sync.view.z)));
 
 // ---- sync video: chủ gửi play/pause/tua/tốc độ (+ vị trí mỗi 2 s khi đang phát), người theo tự khớp.
 const MEDIA_BEAT_MS = 2000;

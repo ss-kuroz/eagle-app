@@ -95,7 +95,14 @@ chuột hoặc chụm hai ngón để zoom. Tâm ảnh luôn nằm trong khung n
 ## Sync view
 
 Cho mọi người xem theo view của một người (chủ): folder, ảnh đang mở, bộ lọc/sắp xếp/tìm
-kiếm và ảnh đang ở đầu màn hình khi cuộn.
+kiếm, ảnh đang ở đầu màn hình khi cuộn, zoom/pan ảnh (khớp theo điểm ảnh nên màn khác cỡ vẫn
+đúng chỗ), panel ⓘ và video đang phát.
+
+Độ bền: lưới tải ảnh dần hay xoay màn hình thì người theo tự neo lại đúng ô; chủ mở item mà
+manifest của người theo chưa có thì người theo tải manifest mới rồi áp lại. Socket chết ngầm
+(đổi mạng, máy ngủ, tắt màn hình) được phát hiện bằng ping 15 s / 40 s không có phản hồi, và
+ping thử ngay khi mở lại tab hay có mạng lại; nối lại xong người theo áp lại view + video của
+chủ, còn chủ gửi lại view hiện tại (đổi view lúc mất mạng không bị mất).
 
 - Người bấm **Sync view** đầu tiên làm chủ (lần đầu hỏi tên để người khác nhận ra). Người
   bấm sau sẽ theo view của chủ. **Người theo bị khoá hoàn toàn**: không bấm/chạm, cuộn,
