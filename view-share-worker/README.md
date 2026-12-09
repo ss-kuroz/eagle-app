@@ -98,8 +98,10 @@ Cho mọi người xem theo view của một người (chủ): folder, ảnh đa
 kiếm và ảnh đang ở đầu màn hình khi cuộn.
 
 - Người bấm **Sync view** đầu tiên làm chủ (lần đầu hỏi tên để người khác nhận ra). Người
-  bấm sau sẽ theo view của chủ. Người theo vẫn tự xem được, nhưng chủ đổi view là bị kéo
-  theo; bấm nút sync → **Thôi theo** để xem riêng.
+  bấm sau sẽ theo view của chủ. **Người theo bị khoá hoàn toàn**: không bấm/chạm, cuộn,
+  dùng phím hay điều khiển video được (Back của trình duyệt cũng bị kéo về view của chủ);
+  chỉ còn nút sync (→ **Thôi theo** / **Xin làm chủ**) và nút **🔊 Bật tiếng** khi video
+  phải phát không tiếng.
 - **Video/audio phát cùng nhau**: chủ bấm play/pause, tua, đổi tốc độ là người theo làm
   y hệt; khi đang phát, chủ gửi vị trí mỗi 2 s, người theo lệch quá 0,5 s thì tự tua lại
   (đang dừng thì khớp đúng khung hình). Người vào theo giữa chừng nhảy đúng vị trí hiện tại.

@@ -941,6 +941,7 @@ const connectLive = () => {
     } else if (msg.type === "sync") {
       onSync(msg.sync || {}, msg);
     } else if (msg.type === "view") {
+      sync.view = msg.view || null;
       if (following && !amLeader()) applyView(msg.view);
     } else if (msg.type === "media") {
       onMedia(msg.media);
@@ -1177,6 +1178,8 @@ const bindMedia = (el) => {
   for (const ev of ["play", "pause", "seeked", "ratechange", "loadedmetadata"]) el.addEventListener(ev, sendMedia);
   // Người theo: video vừa tải (mở mới, đổi Nhẹ/Gốc, chuyển sang bản web) → khớp lại theo chủ.
   el.addEventListener("loadedmetadata", () => applyMedia(lastMedia));
+  el.addEventListener("volumechange", paintFollowMedia);
+  paintFollowMedia();
 };
 const onMedia = (m) => {
   if (!m) return;
@@ -1200,7 +1203,7 @@ const applyMedia = (m) => {
       // Trình duyệt chặn tự phát có tiếng → phát không tiếng, người xem bật tiếng sau.
       el.muted = true;
       el.play().then(
-        () => toast("Đang phát theo chủ (tắt tiếng) — bấm 🔊 trên video để bật tiếng.", "info"),
+        () => toast("Đang phát theo chủ (tắt tiếng) — bấm 🔊 Bật tiếng.", "info"),
         () => toast("Bấm ▶ trên video để phát theo chủ.", "info"),
       );
     });
@@ -1266,9 +1269,49 @@ const paintSync = () => {
   $("#lb-sync").hidden = !short;
   $("#lb-sync").textContent = short;
   $("#lb-sync").dataset.mode = mode;
-  document.body.classList.toggle("following", mode === "follow");
+  const lock = mode === "follow";
+  if (lock && !document.body.classList.contains("following")) {
+    toast(`Đang theo view của ${L.name} — màn hình khoá theo chủ. Bấm nút "${short}" để thôi theo.`, "info");
+  }
+  document.body.classList.toggle("following", lock);
+  paintFollowMedia();
   if (!$("#sync-panel").hidden) renderPanel();
 };
+
+// ---- khoá người theo: chỉ còn nút sync (thôi theo / xin làm chủ), ô nhập tên và nút bật tiếng.
+// Chuột/chạm chặn bằng CSS (body.following); ở đây chặn phím, cuộn tay và nút điều khiển video.
+const FOLLOW_FREE = "#sync-panel, #sync-btn, #lb-sync, #name-gate, #lb-unmute";
+const isLocked = (e) => document.body.classList.contains("following") && !e.target?.closest?.(FOLLOW_FREE);
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (!isLocked(e) || e.key === "Tab") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  },
+  true,
+);
+for (const ev of ["wheel", "touchmove"]) {
+  window.addEventListener(ev, (e) => isLocked(e) && e.cancelable && e.preventDefault(), { passive: false, capture: true });
+}
+// Nút Back/Forward của trình duyệt đổi hash → kéo lại về view của chủ.
+window.addEventListener("hashchange", () => {
+  if (document.body.classList.contains("following") && sync.view) {
+    const { f, i } = readHash();
+    if ((sync.view.i || null) !== (i || null) || (!sync.view.i && sync.view.f !== f)) setTimeout(() => applyView(sync.view), 0);
+  }
+});
+const paintFollowMedia = () => {
+  const lock = document.body.classList.contains("following");
+  const el = $("#lb-stage video, #lb-stage audio");
+  if (el) el.controls = !lock;
+  $("#lb-unmute").hidden = !(lock && el && el.muted);
+};
+$("#lb-unmute").addEventListener("click", () => {
+  const el = $("#lb-stage video, #lb-stage audio");
+  if (el) el.muted = false;
+  paintFollowMedia();
+});
 
 const renderPanel = () => {
   const L = sync.leader;
