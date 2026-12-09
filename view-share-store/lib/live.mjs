@@ -23,7 +23,10 @@
  *   answer { reqId, ok }  — giống hệt giao thức cũ (xem README Worker, mục Sync view)
  * hello: tên trùng (không phân biệt hoa thường) với người khác trong share → { type: "nameTaken" }
  *   và giữ tên cũ/tên khách; hợp lệ → { type: "helloOk", name }. Tên trống → "Khách <4 ký tự id>".
- * Server → client: sync { sync, ended?, handover? } · view · request · requestSent ·
+ * media { media: { i, t, paused, rate } } (chỉ chủ; RAM, không lưu đĩa) → người khác nhận
+ *   { type: "media", media: { …, age: 0 } }; sync.media là bản mới nhất kèm age (ms) để người
+ *   vào theo sau cộng thêm thời gian đã phát. Đổi/kết thúc chủ thì media = null.
+ * Server → client: sync { sync, ended?, handover? } · view · media · request · requestSent ·
  *   requestClosed · answer · manifest { updatedAt } | { deleted } · error { message, item? }
  * Chủ mất kết nối giữ quyền LEADER_GRACE_MS; lời xin hết hạn sau REQUEST_TTL_MS (chỉ trong RAM).
  */
@@ -68,7 +71,7 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
   const loadRoom = async (id) => {
     let room = rooms.get(id);
     if (room) return room.ready.then(() => room);
-    room = { id, conns: new Set(), statuses: {}, stPending: {}, notes: {}, leader: null, view: null, reqs: new Map(), grace: null, saveTimer: null, gone: false };
+    room = { id, conns: new Set(), statuses: {}, stPending: {}, notes: {}, leader: null, view: null, media: null, reqs: new Map(), grace: null, saveTimer: null, gone: false };
     rooms.set(id, room);
     room.ready = (async () => {
       try {
@@ -113,6 +116,8 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
     for (const c of room.conns) if (c !== except && (!to || c.cid === to)) send(c, text);
   };
 
+  /** Trạng thái video của chủ; age = ms từ lúc nhận (người vào sau tự cộng thêm khi đang phát). */
+  const mediaOut = (room) => (room.media ? { ...room.media.m, age: Date.now() - room.media.ts } : null);
   const syncState = (room) => {
     const L = room.leader;
     const live = [...room.conns];
@@ -121,6 +126,7 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
       online: Boolean(L && live.some((c) => c.cid === L.id)),
       followers: new Set(live.filter((c) => c.follow && c.cid && c.cid !== L?.id).map((c) => c.cid)).size,
       view: L ? room.view : null,
+      media: L ? mediaOut(room) : null,
     };
   };
   /** Ai đang mở ô sửa ghi chú: item → [{ id, name }] (mỗi người một lần dù nhiều tab). */
@@ -146,6 +152,7 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
   const endSync = (room, reason) => {
     room.leader = null;
     room.view = null;
+    room.media = null;
     clearTimeout(room.grace);
     dropRequests(room, reason);
     for (const c of room.conns) c.follow = false;
@@ -164,6 +171,7 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
 
   const setLeader = (room, conn) => {
     room.leader = { id: conn.cid, name: conn.name };
+    room.media = null;
     conn.follow = false;
     save(room);
     broadcastSync(room);
@@ -292,6 +300,17 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
         save(room);
         return broadcast(room, { type: "view", view: msg.view }, { except: conn });
       }
+      case "media": {
+        // Video của chủ: play/pause/tua/tốc độ + vị trí định kỳ. Không lưu đĩa (chỉ có nghĩa lúc đang xem).
+        const m = msg.media;
+        if (!isLeader || !m || typeof m !== "object") return undefined;
+        const t = Number(m.t);
+        const rate = Number(m.rate) || 1;
+        if (typeof m.i !== "string" || m.i.length > 80 || !Number.isFinite(t) || t < 0 || rate < 0.0625 || rate > 16) return undefined;
+        const clean = { i: m.i, t, paused: Boolean(m.paused), rate };
+        room.media = { m: clean, ts: Date.now() };
+        return broadcast(room, { type: "media", media: { ...clean, age: 0 } }, { except: conn });
+      }
       case "release":
         if (isLeader) endSync(room, `${conn.name} đã dừng sync view.`);
         return undefined;
@@ -319,6 +338,7 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
         if (!r || r.at < Date.now() - REQUEST_TTL_MS - 5000) return err("Lời xin đã hết hạn.");
         if (!msg.ok) return broadcast(room, { type: "answer", reqId, ok: false, by: conn.name }, { to: r.fromId });
         room.leader = { id: r.fromId, name: r.fromName };
+        room.media = null;
         save(room);
         // Chủ mới thôi "theo", chủ cũ tự chuyển sang theo chủ mới.
         for (const c of room.conns) {

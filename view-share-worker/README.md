@@ -100,6 +100,11 @@ kiếm và ảnh đang ở đầu màn hình khi cuộn.
 - Người bấm **Sync view** đầu tiên làm chủ (lần đầu hỏi tên để người khác nhận ra). Người
   bấm sau sẽ theo view của chủ. Người theo vẫn tự xem được, nhưng chủ đổi view là bị kéo
   theo; bấm nút sync → **Thôi theo** để xem riêng.
+- **Video/audio phát cùng nhau**: chủ bấm play/pause, tua, đổi tốc độ là người theo làm
+  y hệt; khi đang phát, chủ gửi vị trí mỗi 2 s, người theo lệch quá 0,5 s thì tự tua lại
+  (đang dừng thì khớp đúng khung hình). Người vào theo giữa chừng nhảy đúng vị trí hiện tại.
+  Trình duyệt chặn tự phát có tiếng (hay gặp trên iPhone) thì video phát không tiếng kèm
+  nhắc bấm 🔊; người theo tự pause thì nhịp 2 s kế tiếp kéo lại theo chủ.
 - **Tên không được trùng** trong cùng một share (không phân biệt hoa thường, giữ dấu nên
   "An" khác "Ân"; tên của chủ đang tạm mất kết nối vẫn được giữ). Trùng thì trang hỏi tên
   khác; tên đã lưu mà bị trùng khi mở lại thì tạm hiện là "Khách …" tới khi đổi tên.

@@ -131,6 +131,19 @@ test("sync view: lead, follow, view, xin/từ chối/đồng ý, chủ rời", a
     await sleep(50);
     assert.deepEqual(c.last("view").view, { f: "R", i: "A" });
     assert.equal(a.last("view"), undefined);
+    // Video của chủ: chuyển tiếp cho người khác; người không phải chủ / dữ liệu xấu bị bỏ qua.
+    a.send({ type: "media", media: { i: "A", t: 12.5, paused: false, rate: 1.5 } });
+    b.send({ type: "media", media: { i: "A", t: 99, paused: true, rate: 1 } });
+    a.send({ type: "media", media: { i: "A", t: -1, paused: true } });
+    await sleep(50);
+    assert.deepEqual(c.last("media").media, { i: "A", t: 12.5, paused: false, rate: 1.5, age: 0 });
+    assert.equal(a.last("media"), undefined);
+    // Người vào theo sau nhận trạng thái video trong sync (kèm tuổi để tự cộng thêm).
+    c.send({ type: "follow", on: false });
+    await sleep(30);
+    const sm = c.last("sync").sync.media;
+    assert.equal(sm.t, 12.5);
+    assert.ok(sm.age >= 0);
     // B xin → A từ chối
     b.send({ type: "request" });
     await sleep(50);
@@ -150,6 +163,7 @@ test("sync view: lead, follow, view, xin/từ chối/đồng ý, chủ rời", a
     assert.equal(st.sync.leader.name, "Chi");
     assert.deepEqual(st.handover, { from: "An", to: "Chi" });
     assert.equal(st.sync.followers, 2); // A + B
+    assert.equal(st.sync.media, null); // chủ mới chưa gửi video của mình
     // chủ rời → hết ân hạn thì kết thúc
     c.ws.close();
     await sleep(80);

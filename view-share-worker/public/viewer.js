@@ -11,7 +11,8 @@
  *
  * Sync view (cùng WebSocket): người bấm "Sync view" đầu tiên làm chủ, gửi view của mình
  * (folder, ảnh đang mở, bộ lọc, vị trí cuộn); người bấm sau theo view đó. Người theo xin
- * làm chủ → chủ hiện tại đồng ý/từ chối realtime. Giao thức: view-share-store/lib/live.mjs.
+ * làm chủ → chủ hiện tại đồng ý/từ chối realtime. Video/audio đang mở cũng sync (play/pause,
+ * tua, tốc độ, vị trí). Giao thức: view-share-store/lib/live.mjs.
  */
 
 const IMG = new Set(["jpg", "jpeg", "jfif", "png", "gif", "webp", "avif", "bmp", "svg", "ico", "apng"]);
@@ -453,6 +454,8 @@ const openLightbox = (id) => {
     stage.dataset.id = id;
     stage.innerHTML = stageHtml(it);
     pzReset();
+    const media = stage.querySelector("video, audio");
+    if (media) bindMedia(media);
     // Codec trình duyệt không hỗ trợ → hiện ảnh + nút tải thay cho khung video đen.
     stage.querySelector("video")?.addEventListener("error", (e) => {
       if (stage.dataset.id !== id) return;
@@ -939,6 +942,8 @@ const connectLive = () => {
       onSync(msg.sync || {}, msg);
     } else if (msg.type === "view") {
       if (following && !amLeader()) applyView(msg.view);
+    } else if (msg.type === "media") {
+      onMedia(msg.media);
     } else if (msg.type === "request") {
       if (amLeader()) showRequest(msg.reqId, msg.from, msg.ttl);
     } else if (msg.type === "requestClosed") {
@@ -1155,20 +1160,73 @@ const applyView = (v) => {
   }
 };
 
+// ---- sync video: chủ gửi play/pause/tua/tốc độ (+ vị trí mỗi 2 s khi đang phát), người theo tự khớp.
+const MEDIA_BEAT_MS = 2000;
+let lastMedia = null; // { i, t, paused, rate, age, recv } — trạng thái mới nhất của chủ
+const lbMedia = () => ($("#lb").hidden ? null : $("#lb-stage video, #lb-stage audio"));
+const sendMedia = () => {
+  const el = lbMedia();
+  if (!el || !amLeader() || el.readyState < 1) return;
+  wsSend({ type: "media", media: { i: $("#lb-stage").dataset.id, t: el.currentTime, paused: el.paused, rate: el.playbackRate } });
+};
+setInterval(() => {
+  const el = lbMedia();
+  if (el && !el.paused) sendMedia();
+}, MEDIA_BEAT_MS);
+const bindMedia = (el) => {
+  for (const ev of ["play", "pause", "seeked", "ratechange", "loadedmetadata"]) el.addEventListener(ev, sendMedia);
+  // Người theo: video vừa tải (mở mới, đổi Nhẹ/Gốc, chuyển sang bản web) → khớp lại theo chủ.
+  el.addEventListener("loadedmetadata", () => applyMedia(lastMedia));
+};
+const onMedia = (m) => {
+  if (!m) return;
+  lastMedia = { ...m, recv: performance.now() };
+  applyMedia(lastMedia);
+};
+const applyMedia = (m) => {
+  const el = lbMedia();
+  if (!m || !following || amLeader() || !el || $("#lb-stage").dataset.id !== m.i || el.readyState < 1) return;
+  const rate = m.rate || 1;
+  let t = m.t + (m.paused ? 0 : (((m.age || 0) + performance.now() - m.recv) / 1000) * rate);
+  const dur = el.duration;
+  if (Number.isFinite(dur) && dur > 0) t = el.loop ? t % dur : Math.min(t, dur);
+  // Đang phát lệch < 0.5 s thì để yên (tua liên tục gây giật); đang dừng thì khớp đúng khung hình.
+  if (Math.abs(el.currentTime - t) > (m.paused ? 0.05 : 0.5)) el.currentTime = t;
+  if (el.playbackRate !== rate) el.playbackRate = rate;
+  if (m.paused) {
+    if (!el.paused) el.pause();
+  } else if (el.paused) {
+    el.play().catch(() => {
+      // Trình duyệt chặn tự phát có tiếng → phát không tiếng, người xem bật tiếng sau.
+      el.muted = true;
+      el.play().then(
+        () => toast("Đang phát theo chủ (tắt tiếng) — bấm 🔊 trên video để bật tiếng.", "info"),
+        () => toast("Bấm ▶ trên video để phát theo chủ.", "info"),
+      );
+    });
+  }
+};
+
 const onSync = (s, extra) => {
   const was = sync;
-  sync = { leader: s.leader || null, online: Boolean(s.online), followers: s.followers || 0, view: s.view || null };
+  sync = { leader: s.leader || null, online: Boolean(s.online), followers: s.followers || 0, view: s.view || null, media: s.media || null };
+  // Bản chụp trong sync (kèm age) luôn mới ít nhất bằng tin media trước nó.
+  lastMedia = sync.leader && s.media ? { ...s.media, recv: performance.now() } : sync.leader?.id === was.leader?.id ? lastMedia : null;
   // Chủ cũ vừa chuyển quyền → tự theo chủ mới (server cũng đã đặt follow).
   if (extra.handover && was.leader?.id === clientId) setFollowing(true);
   if (!sync.leader || amLeader()) setFollowing(false);
   if (amLeader() && was.leader?.id !== clientId) {
     lastSent = "";
     sendView(true);
+    sendMedia();
   }
   if (!amLeader()) for (const el of [...$("#sync-reqs").children]) el.remove();
   if (extra.ended && was.leader) toast(extra.ended, "info");
   else if (extra.handover && !amLeader() && was.leader?.id !== clientId) toast(`${extra.handover.from} đã chuyển quyền chủ cho ${extra.handover.to}.`, "info");
-  if (following && sync.view && was.leader?.id !== sync.leader?.id) applyView(sync.view);
+  if (following && sync.view && was.leader?.id !== sync.leader?.id) {
+    applyView(sync.view);
+    applyMedia(lastMedia);
+  }
   paintSync();
 };
 
@@ -1176,6 +1234,7 @@ const startFollow = () => {
   setFollowing(true);
   wsSend({ type: "follow", on: true });
   if (sync.view) applyView(sync.view);
+  applyMedia(lastMedia);
   paintSync();
 };
 const stopFollow = () => {
