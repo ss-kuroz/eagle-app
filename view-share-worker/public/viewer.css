@@ -393,3 +393,4 @@ body.following #lb-sync, body.following #sync-btn { touch-action: manipulation; 
   background: var(--accent); color: #fff; border: 0; border-radius: 999px; padding: 10px 18px; font-size: 15px; font-weight: 600;
   box-shadow: 0 4px 16px rgba(0, 0, 0, .4); cursor: pointer;
 }
+.lb-bar .lb-orig[data-only="1"] { opacity: .55; }

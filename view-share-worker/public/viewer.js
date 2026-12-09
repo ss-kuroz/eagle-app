@@ -537,8 +537,17 @@ const openLightbox = (id) => {
 
 const paintOrigBtn = (it) => {
   const b = $("#lb-orig");
-  b.hidden = !hasLight(it);
+  // Luôn giữ nút cho ảnh/video để thanh trên không "nhảy"; item chỉ có bản gốc thì nút mờ.
+  const k = kindOf(it);
+  b.hidden = !it.file || (k !== "image" && k !== "video");
   if (b.hidden) return;
+  b.dataset.only = hasLight(it) ? "0" : "1";
+  if (!hasLight(it)) {
+    b.textContent = "Gốc";
+    b.dataset.on = "0";
+    b.title = `Item này chỉ có bản gốc${it.size ? ` (${fmtSize(it.size)})` : ""} — đã đủ nhẹ để xem trên web`;
+    return;
+  }
   const orig = wantOriginal();
   b.textContent = orig ? "Gốc" : "Nhẹ";
   b.dataset.on = orig ? "1" : "0";
@@ -549,7 +558,8 @@ const paintOrigBtn = (it) => {
 
 const toggleOriginal = () => {
   const id = $("#lb-stage").dataset.id;
-  if (!id || !hasLight({ id, ...M.items[id] })) return;
+  if (!id) return;
+  if (!hasLight({ id, ...M.items[id] })) return toast("Item này chỉ có bản gốc — đã đủ nhẹ để xem trên web.", "info");
   localStorage.setItem(ORIG_KEY, wantOriginal() ? "0" : "1");
   delete $("#lb-stage").dataset.id; // dựng lại khung xem với nguồn mới
   openLightbox(id);
