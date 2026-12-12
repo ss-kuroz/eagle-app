@@ -72,6 +72,8 @@ test("auth, upload, range, manifest 409, prune, orphan, xoá", async () => {
     let list = await (await call("GET", "/api/admin/shares")).json();
     assert.equal(list.shares[0].orphan, true);
     assert.equal(list.shares[0].bytes, 2000);
+    assert.equal((await call("GET", "/internal/catalog", { token: "bad" })).status, 401);
+    assert.deepEqual(await (await call("GET", "/internal/catalog")).json(), []);
 
     await call("PUT", `/api/admin/shares/abcdef/files/${k1}`, { body: "0123456789" });
     r = await call("PUT", "/api/admin/shares/abcdef/manifest", { body: JSON.stringify({ ...manifest([k1, k2]), password: "pw" }) });
@@ -79,6 +81,11 @@ test("auth, upload, range, manifest 409, prune, orphan, xoá", async () => {
     const m = await (await call("GET", "/internal/manifest/abcdef")).json();
     assert.match(m.passwordHash, /^pbkdf2\$/);
     assert.ok(m.createdAt && m.updatedAt);
+    const [row] = await (await call("GET", "/internal/catalog")).json();
+    assert.equal(row.id, "abcdef");
+    assert.equal(row.itemCount, 1);
+    assert.deepEqual(row.thumbs, [k1]);
+    assert.equal(row.passwordHash, m.passwordHash);
 
     // file: content-type, range, 416, etag/304, HEAD
     let f = await call("GET", `/internal/file/abcdef/${k2}`, { headers: { range: "bytes=100-199" } });
@@ -108,6 +115,7 @@ test("auth, upload, range, manifest 409, prune, orphan, xoá", async () => {
 
     assert.equal((await (await call("DELETE", "/api/admin/shares/abcdef")).json()).deleted, 2);
     assert.equal((await (await call("GET", "/api/admin/shares")).json()).shares.length, 0);
+    assert.deepEqual(await (await call("GET", "/internal/catalog")).json(), []);
   });
 });
 

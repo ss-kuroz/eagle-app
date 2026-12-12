@@ -74,6 +74,11 @@ test("publish → view → update → password → delete", { skip: !BASE && "đ
   const html = await page.text();
   assert.match(html, /<title>Test share<\/title>/);
   assert.match(html, /og:image/);
+  assert.match(html, /rel="preload" as="image"/);
+  const initial = html.match(/<script id="initial-manifest" type="application\/json">([\s\S]*?)<\/script>/);
+  assert.ok(initial);
+  assert.equal(JSON.parse(initial[1]).passwordHash, undefined);
+  assert.equal(JSON.parse(initial[1]).source, undefined);
 
   // public manifest không lộ source/passwordHash
   const m = await (await fetch(`${BASE}/api/view/${id}`)).json();
@@ -134,6 +139,8 @@ test("publish → view → update → password → delete", { skip: !BASE && "đ
   assert.equal((await locked.json()).locked, true);
   const page2 = await (await fetch(`${BASE}/s/${id}`)).text();
   assert.doesNotMatch(page2, /og:image/);
+  assert.doesNotMatch(page2, /initial-manifest/);
+  assert.doesNotMatch(page2, /rel="preload" as="image"/);
   const bad = await fetch(`${BASE}/api/view/${id}/unlock`, { method: "POST", body: JSON.stringify({ password: "x" }) });
   assert.equal(bad.status, 403);
   const ok = await fetch(`${BASE}/api/view/${id}/unlock`, { method: "POST", body: JSON.stringify({ password: "bí mật" }) });

@@ -1,0 +1,21 @@
+{
+    "id": "8f7cd0dd-b83e-4d20-9d95-b2e1f1a733aa",
+    "version": "1.2.0",
+    "platform": "all",
+    "arch": "all",
+    "name": "ReDownload",
+    "logo": "/logo.png",
+    "keywords": ["video", "redownload", "url", "replace", "yt-dlp"],
+    "dependencies": ["ffmpeg"],
+    "devTools": false,
+    "main": {
+        "url": "index.html",
+        "alwaysOnTop": true,
+        "keepAlive": 86400000,
+        "runAfterInstall": false,
+        "width": 570,
+        "height": 570,
+        "minWidth": 420,
+        "minHeight": 360
+    }
+}

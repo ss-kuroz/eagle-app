@@ -219,8 +219,9 @@ const renderTags = (folderId, list) => {
 
 const renderGrid = (list) => {
   view = list.map((it) => it.id);
+  const directItem = readHash().i;
   $("#grid").innerHTML = list
-    .map((it) => {
+    .map((it, index) => {
       const r = it.w && it.h ? Math.min(Math.max(it.w / it.h, 0.3), 4) : 1;
       const k = kindOf(it);
       const src = it.thumb ? fileUrl(it.thumb) : k === "image" && it.file ? fileUrl(it.file) : null;
@@ -228,7 +229,7 @@ const renderGrid = (list) => {
       const anim = it.ext === "gif" && it.file && src !== fileUrl(it.file) ? `data-anim="${fileUrl(it.file)}"` : "";
       const badge = k === "video" || it.ext === "gif" ? `<span class="badge">${esc(it.ext)}</span>` : "";
       return `<div class="cell" tabindex="0" data-id="${esc(it.id)}" data-st="${stOf(it.id)}" style="--r:${r.toFixed(4)};--c:${esc(it.color || "#222")}">
-        ${src ? `<img loading="lazy" decoding="async" src="${src}" ${anim} alt="${esc(it.name)}">` : `<div class="ph">${esc(it.ext)}</div>`}
+        ${src ? `<img loading="${!directItem && index < 4 ? "eager" : "lazy"}" decoding="async" src="${src}" ${anim} alt="${esc(it.name)}">` : `<div class="ph">${esc(it.ext)}</div>`}
         ${k === "video" ? '<span class="play"></span>' : ""}${badge}
         ${noteTag(it.id)}
         <button class="st" aria-label="Status: ${ST_LABEL[stOf(it.id)]}" title="Đổi status"></button>
@@ -257,7 +258,7 @@ const render = () => {
   }
   if (i && M.items[i]) openLightbox(i);
   else closeLightbox(false);
-  sendView();
+  sendView(true);
 };
 
 // ---------------------------------------------------------------- lightbox
@@ -297,14 +298,14 @@ const stageHtml = (it) => {
     // thay tại chỗ → chỉ đổi từ mờ sang rõ, khung ảnh không nhảy.
     const full = fileUrl(viewKey(it));
     const low = thumb && thumb !== full ? "lowres" : "";
-    return `<div class="media"><img class="zoomable ${low}" ${dims} src="${thumb || full}" data-full="${full}" alt="${esc(it.name)}" draggable="false"></div>`;
+    return `<div class="media"><img class="zoomable ${low}" fetchpriority="high" ${dims} src="${thumb || full}" data-full="${full}" alt="${esc(it.name)}" draggable="false"></div>`;
   }
   if (k === "video" && (it.preview || it.file)) {
     // preview.mp4 (H.264, nhẹ) mặc định; file gốc khi chọn "Gốc" (nếu trình duyệt phát được).
-    return `<div class="media"><video controls playsinline autoplay loop preload="metadata" ${dims} ${thumb ? `poster="${thumb}"` : ""} src="${fileUrl(viewKey(it))}"></video></div>`;
+    return `<div class="media"><video controls playsinline ${isFollowing() ? "" : "autoplay"} loop preload="auto" ${dims} ${thumb ? `poster="${thumb}"` : ""} src="${fileUrl(viewKey(it))}"></video></div>`;
   }
   if (it.file && k === "audio") {
-    return `<div class="other">${thumb ? `<img src="${thumb}" alt="">` : ""}<audio controls autoplay src="${fileUrl(it.file)}"></audio></div>`;
+    return `<div class="other">${thumb ? `<img src="${thumb}" alt="">` : ""}<audio controls ${isFollowing() ? "" : "autoplay"} src="${fileUrl(it.file)}"></audio></div>`;
   }
   const open = it.file
     ? `<a href="${fileUrl(it.file, k !== "pdf")}" ${k === "pdf" ? 'target="_blank" rel="noopener"' : ""}>${k === "pdf" ? "Mở PDF" : `Tải ${esc(it.ext.toUpperCase())} (${fmtSize(it.size)})`}</a>`
@@ -356,8 +357,8 @@ const zoomState = () => {
   if (!el || pz.k <= 1.001) return null;
   const S = $("#lb-stage").getBoundingClientRect();
   const r = el.getBoundingClientRect();
-  const r3 = (n) => Math.round(n * 1000) / 1000;
-  return { k: r3(pz.k), u: r3((S.left + S.width / 2 - r.left) / r.width), v: r3((S.top + S.height / 2 - r.top) / r.height) };
+  const round = (n) => Math.round(n * 100000) / 100000;
+  return { k: round(pz.k), u: round((S.left + S.width / 2 - r.left) / r.width), v: round((S.top + S.height / 2 - r.top) / r.height) };
 };
 const applyLbZoom = (z) => {
   const el = pzEl();
@@ -366,14 +367,14 @@ const applyLbZoom = (z) => {
   const img = el.firstElementChild;
   const S = $("#lb-stage").getBoundingClientRect();
   const r = el.getBoundingClientRect();
-  const L = r.left - pz.x;
-  const T = r.top - pz.y;
   const cx = S.left + S.width / 2;
   const cy = S.top + S.height / 2;
-  pz.k = z.k;
-  pz.x = cx - L - z.k * z.u * img.clientWidth;
-  pz.y = cy - T - z.k * z.v * img.clientHeight;
-  pzZoomAt(z.k, cx, cy); // kẹp để ảnh không trôi khỏi khung (màn người theo có thể khác cỡ)
+  // pzZoomAt reads the current transform. Pass the delta instead of mutating pz first.
+  if (![z.k, z.u, z.v].every(Number.isFinite) || !img.clientWidth) return;
+  const k = Math.max(1, Math.min(z.k, pzMax(img)));
+  const dx = k * ((cx - r.left) / pz.k - z.u * img.clientWidth);
+  const dy = k * ((cy - r.top) / pz.k - z.v * img.clientHeight);
+  pzZoomAt(k, cx, cy, dx, dy);
 };
 const pzReset = () => {
   pz.k = 1;
@@ -465,6 +466,32 @@ $("#lb-stage").addEventListener(
 );
 window.addEventListener("resize", refit);
 
+let pendingImage, preloadTimer, nextImage;
+const releaseStage = (stage) => {
+  clearTimeout(preloadTimer);
+  if (pendingImage) pendingImage.removeAttribute("src");
+  pendingImage = null;
+  const media = stage.querySelector("video, audio");
+  if (media) {
+    media.remove();
+    media.pause();
+    media.removeAttribute("src");
+    media.load();
+  }
+};
+
+// Warm only the next web-sized image after the user settles on this item.
+const warmNext = () => {
+  if (document.hidden || navigator.connection?.saveData || /2g/.test(navigator.connection?.effectiveType)) return;
+  const next = M.items[view[lbIndex + 1]];
+  if (!next || kindOf(next) !== "image") return;
+  const key = viewKey(next);
+  if (!key || (key !== next.display && !(next.size > 0 && next.size <= 1024 * 1024))) return;
+  nextImage = new Image();
+  nextImage.fetchPriority = "low";
+  nextImage.src = fileUrl(key);
+};
+
 const openLightbox = (id) => {
   const idx = view.indexOf(id);
   lbIndex = idx;
@@ -477,6 +504,7 @@ const openLightbox = (id) => {
   }
   if (stage.dataset.id !== id) {
     if (noteEditing && noteEditing !== id) commitNote(); // chuyển ảnh khi đang sửa → lưu nháp
+    releaseStage(stage);
     stage.dataset.id = id;
     stage.innerHTML = stageHtml(it);
     pzReset();
@@ -484,7 +512,7 @@ const openLightbox = (id) => {
     if (media) bindMedia(media);
     // Codec trình duyệt không hỗ trợ → hiện ảnh + nút tải thay cho khung video đen.
     stage.querySelector("video")?.addEventListener("error", (e) => {
-      if (stage.dataset.id !== id) return;
+      if (!stage.contains(e.target)) return;
       // Đang xem file gốc mà trình duyệt không phát được → tự chuyển sang bản cho web.
       const v = e.target;
       if (it.preview && !v.src.endsWith(fileUrl(it.preview))) {
@@ -504,18 +532,25 @@ const openLightbox = (id) => {
     }
     const img = stage.querySelector("img[data-full]");
     if (img && img.dataset.full !== img.getAttribute("src")) {
-      const full = new Image();
+      const full = pendingImage = new Image();
+      full.fetchPriority = "high";
       full.src = img.dataset.full;
       // decode() trước khi gán src → đổi ảnh không nháy trắng.
       full
         .decode()
-        .catch(() => {})
         .then(() => {
-          if (stage.dataset.id !== id) return;
+          if (pendingImage !== full) return;
           img.src = full.src;
+          pendingImage = null;
           img.classList.remove("lowres");
+        }).catch(() => {
+          if (pendingImage !== full) return;
+          pendingImage = null;
+          img.classList.remove("lowres");
+          toast("Chưa tải được ảnh lớn. Đang hiển thị ảnh xem trước.", "info");
         });
     }
+    if (img) preloadTimer = setTimeout(warmNext, 450);
   }
   $("#lb-name").textContent = `${it.name}.${it.ext}`;
   $("#lb-pos").textContent = idx >= 0 ? `${idx + 1}/${view.length}` : "";
@@ -528,11 +563,6 @@ const openLightbox = (id) => {
   paintLbNote();
   $("#lb-prev").hidden = idx <= 0;
   $("#lb-next").hidden = idx < 0 || idx >= view.length - 1;
-  // Tải trước ảnh kế để lướt nhanh trên mobile.
-  for (const n of [view[idx + 1], view[idx - 1]]) {
-    const nx = n && M.items[n];
-    if (nx?.thumb) new Image().src = fileUrl(nx.thumb);
-  }
 };
 
 const paintOrigBtn = (it) => {
@@ -569,7 +599,8 @@ const closeLightbox = (updateHash = true) => {
   const lb = $("#lb");
   if (lb.hidden) return;
   if (noteEditing) commitNote();
-  lb.querySelectorAll("video, audio").forEach((m) => m.pause());
+  releaseStage($("#lb-stage"));
+  nextImage = null;
   lb.hidden = true;
   $("#lb-stage").innerHTML = "";
   delete $("#lb-stage").dataset.id;
@@ -602,10 +633,9 @@ const paintLbStatus = () => {
 };
 
 /** Áp status vào UI: ô lưới tại chỗ (không dựng lại ảnh); đang lọc theo status thì render lại. */
-const paintStatus = (id) => {
+const paintStatus = (id, cell = $(`#grid .cell[data-id="${CSS.escape(id)}"]`)) => {
   const st = stOf(id);
-  const cell = $(`#grid .cell[data-id="${CSS.escape(id)}"]`);
-  if (cell) {
+  if (cell && cell.dataset.st !== st) {
     cell.dataset.st = st;
     cell.querySelector(".st")?.setAttribute("aria-label", `Status: ${ST_LABEL[st]}`);
   }
@@ -721,8 +751,7 @@ const paintLbNote = () => {
 };
 
 /** Biểu tượng ghi chú trên ô lưới, sửa tại chỗ (không dựng lại ảnh). */
-const paintNote = (id) => {
-  const cell = $(`#grid .cell[data-id="${CSS.escape(id)}"]`);
+const paintNote = (id, cell = $(`#grid .cell[data-id="${CSS.escape(id)}"]`)) => {
   if (cell) {
     cell.querySelector(".nt")?.remove();
     const tag = noteTag(id);
@@ -731,7 +760,7 @@ const paintNote = (id) => {
   if ($("#lb-stage").dataset.id === id) paintLbNote();
 };
 const paintAllNotes = () => {
-  for (const cell of $("#grid").children) paintNote(cell.dataset.id);
+  for (const cell of $("#grid").children) paintNote(cell.dataset.id, cell);
   paintLbNote();
 };
 
@@ -913,6 +942,11 @@ let wsTimer;
 let pingTimer;
 let wsEverOpen = false;
 let lastRx = 0;
+let pingAt = 0, oneWayMs = 0;
+const ping = sock => {
+  pingAt = performance.now();
+  sock.send("ping");
+};
 const WS_PING_MS = 15000;
 const WS_DEAD_MS = 40000; // không nhận được gì (kể cả pong) quá lâu → socket chết ngầm
 /** Bỏ socket chết ngầm (đổi mạng, máy ngủ…) và nối lại ngay, không chờ onclose. */
@@ -933,7 +967,7 @@ const probeLive = () => {
   if (!ws || ws.readyState !== 1) return connectLive();
   const sock = ws;
   const at = Date.now();
-  sock.send("ping");
+  ping(sock);
   setTimeout(() => lastRx < at && killLive(sock), 4000);
 };
 const setLive = (on) => {
@@ -946,14 +980,17 @@ const connectLive = () => {
   const sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/view/${encodeURIComponent(shareId)}/live`);
   ws = sock;
   sock.onopen = () => {
+    if (ws !== sock) return;
     wsRetry = 0;
+    oneWayMs = 0;
+    ping(sock);
     setLive(true);
     lastRx = Date.now();
     clearInterval(pingTimer);
     pingTimer = setInterval(() => {
       if (ws !== sock || document.hidden) return; // tab ẩn: timer bị bóp, kiểm khi mở lại
       if (Date.now() - lastRx > WS_DEAD_MS) return killLive(sock);
-      if (sock.readyState === 1) sock.send("ping");
+      if (sock.readyState === 1) ping(sock);
     }, WS_PING_MS);
     sayHello();
     if (following) wsSend({ type: "follow", on: true });
@@ -964,8 +1001,13 @@ const connectLive = () => {
     wsEverOpen = true;
   };
   sock.onmessage = (e) => {
+    if (ws !== sock) return;
     lastRx = Date.now();
-    if (e.data === "pong") return;
+    if (e.data === "pong") {
+      const sample = (performance.now() - pingAt) / 2;
+      if (sample > 0 && sample < 600) oneWayMs = oneWayMs ? 0.75 * oneWayMs + 0.25 * sample : sample;
+      return;
+    }
     let msg;
     try {
       msg = JSON.parse(e.data);
@@ -985,7 +1027,7 @@ const connectLive = () => {
       if (noteEditing) setEditing(noteEditing);
       render();
       paintAllNotes();
-      for (const cell of $("#grid").children) paintStatus(cell.dataset.id);
+      for (const cell of $("#grid").children) paintStatus(cell.dataset.id, cell);
       paintLbStatus();
       onSync(msg.sync || {}, {});
       if (amLeader()) {
@@ -1181,10 +1223,18 @@ const ensureName = async () => nameOk || askName();
 
 /** Ảnh đầu tiên còn thấy dưới header — người theo cuộn tới đúng ảnh đó. */
 const topCell = () => {
-  if (scrollY < 8) return null;
+  if (scrollY < 8) return { top: null };
   const hh = $("#top").getBoundingClientRect().bottom;
-  for (const c of $("#grid").children) if (c.getBoundingClientRect().bottom > hh + 4) return c.dataset.id;
-  return null;
+  const cells = $("#grid").children;
+  let lo = 0, hi = cells.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (cells[mid].getBoundingClientRect().bottom > hh + 4) hi = mid;
+    else lo = mid + 1;
+  }
+  if (!cells[lo]) return { top: null };
+  const rect = cells[lo].getBoundingClientRect();
+  return { top: cells[lo].dataset.id, offset: Math.round((hh - rect.top) / rect.height * 1000) / 1000 };
 };
 const currentView = () => {
   const { f, i } = readHash();
@@ -1196,34 +1246,41 @@ const currentView = () => {
     stf: $("#stf").value,
     q: $("#search").value,
     tags: [...activeTags],
-    top: i ? null : topCell(),
+    ...(i ? { top: null } : topCell()),
     info: i ? !$("#lb-meta").hidden : false,
     z: i ? zoomState() : null,
   };
 };
 const sendView = (now = false) => {
   if (!M || !amLeader()) return;
+  if (sendTimer && !now) return;
   clearTimeout(sendTimer);
-  sendTimer = setTimeout(
-    () => {
-      const v = JSON.stringify(currentView());
-      if (v === lastSent) return;
-      lastSent = v;
-      wsSend({ type: "view", view: JSON.parse(v) });
-    },
-    now ? 0 : 150,
-  );
+  sendTimer = setTimeout(() => {
+    sendTimer = null;
+    if (!amLeader() || ws?.readyState !== 1) return;
+    const view = currentView();
+    const key = JSON.stringify(view);
+    if (key === lastSent) return;
+    lastSent = key;
+    wsSend({ type: "view", view });
+  }, now ? 0 : 50);
 };
 window.addEventListener("scroll", () => sendView(), { passive: true });
 
+let viewFrame;
 const applyView = (v) => {
   if (!M || !v) return;
-  if (SORTS[v.sort]) $("#sort").value = v.sort;
-  $("#deep").checked = Boolean(v.deep);
-  $("#stf").value = ST_LABEL[v.stf] ? v.stf : "";
-  $("#search").value = v.q || "";
-  activeTags.clear();
-  for (const t of v.tags || []) activeTags.add(t);
+  const filtersChanged = $("#sort").value !== v.sort || $("#deep").checked !== Boolean(v.deep) ||
+    $("#stf").value !== (v.stf || "") || $("#search").value !== (v.q || "") ||
+    JSON.stringify([...activeTags]) !== JSON.stringify(v.tags || []);
+  if (filtersChanged) {
+    if (SORTS[v.sort]) $("#sort").value = v.sort;
+    $("#deep").checked = Boolean(v.deep);
+    $("#stf").value = ST_LABEL[v.stf] ? v.stf : "";
+    $("#search").value = v.q || "";
+    activeTags.clear();
+    for (const t of v.tags || []) activeTags.add(t);
+  }
   const f = v.f && folderById.has(v.f) ? v.f : M.root.id;
   const i = v.i && M.items[v.i] ? v.i : null;
   // Chủ đang xem item/folder mà manifest của mình chưa có → tải manifest mới rồi áp lại.
@@ -1232,8 +1289,10 @@ const applyView = (v) => {
   if (cur.f !== f || (cur.i || null) !== i) {
     lbPushed = false;
     writeHash({ f, i }, false);
-  } else render();
-  requestAnimationFrame(() => {
+  } else if (filtersChanged) render();
+  cancelAnimationFrame(viewFrame);
+  viewFrame = requestAnimationFrame(() => {
+    if (!isFollowing()) return;
     if (!i) return anchorTop(v);
     if ($("#lb-stage").dataset.id !== i) return;
     if ($("#lb-meta").hidden === Boolean(v.info)) {
@@ -1245,7 +1304,9 @@ const applyView = (v) => {
 };
 const anchorTop = (v) => {
   const c = v.top && $(`#grid .cell[data-id="${CSS.escape(v.top)}"]`);
-  const y = c ? c.getBoundingClientRect().top + scrollY - $("#top").offsetHeight - 6 : 0;
+  const rect = c?.getBoundingClientRect();
+  const offset = rect && Number.isFinite(v.offset) ? v.offset * rect.height : -6;
+  const y = rect ? rect.top + scrollY - $("#top").offsetHeight + offset : 0;
   if (Math.abs(y - scrollY) > 2) scrollTo({ top: y });
 };
 let refetching = false;
@@ -1266,7 +1327,9 @@ let anchorRaf = 0;
 new ResizeObserver(() => {
   if (!isFollowing() || !sync.view || sync.view.i || !$("#lb").hidden) return;
   cancelAnimationFrame(anchorRaf);
-  anchorRaf = requestAnimationFrame(() => anchorTop(sync.view));
+  anchorRaf = requestAnimationFrame(() => {
+    if (isFollowing() && sync.view && !sync.view.i) anchorTop(sync.view);
+  });
 }).observe($("#grid"));
 window.addEventListener("resize", () => isFollowing() && sync.view?.i && requestAnimationFrame(() => applyLbZoom(sync.view.z)));
 
@@ -1277,14 +1340,21 @@ const lbMedia = () => ($("#lb").hidden ? null : $("#lb-stage video, #lb-stage au
 const sendMedia = () => {
   const el = lbMedia();
   if (!el || !amLeader() || el.readyState < 1) return;
-  wsSend({ type: "media", media: { i: $("#lb-stage").dataset.id, t: el.currentTime, paused: el.paused, rate: el.playbackRate } });
+  const paused = el.paused || el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
+  const t = el.currentTime + (paused ? 0 : oneWayMs * el.playbackRate / 1000);
+  wsSend({ type: "media", media: { i: $("#lb-stage").dataset.id, t, paused, rate: el.playbackRate } });
 };
 setInterval(() => {
   const el = lbMedia();
   if (el && !el.paused) sendMedia();
 }, MEDIA_BEAT_MS);
 const bindMedia = (el) => {
-  for (const ev of ["play", "pause", "seeked", "ratechange", "loadedmetadata"]) el.addEventListener(ev, sendMedia);
+  for (const ev of ["playing", "waiting", "pause", "seeked", "ratechange", "loadedmetadata"]) {
+    el.addEventListener(ev, () => {
+      if (el !== lbMedia()) return;
+      sendMedia();
+    });
+  }
   // Người theo: video vừa tải (mở mới, đổi Nhẹ/Gốc, chuyển sang bản web) → khớp lại theo chủ.
   el.addEventListener("loadedmetadata", () => applyMedia(lastMedia));
   el.addEventListener("volumechange", paintFollowMedia);
@@ -1299,16 +1369,16 @@ const applyMedia = (m) => {
   const el = lbMedia();
   if (!m || !following || amLeader() || !el || $("#lb-stage").dataset.id !== m.i || el.readyState < 1) return;
   const rate = m.rate || 1;
-  let t = m.t + (m.paused ? 0 : (((m.age || 0) + performance.now() - m.recv) / 1000) * rate);
+  let t = m.t + (m.paused ? 0 : (((m.age || 0) + oneWayMs + performance.now() - m.recv) / 1000) * rate);
   const dur = el.duration;
   if (Number.isFinite(dur) && dur > 0) t = el.loop ? t % dur : Math.min(t, dur);
-  // Đang phát lệch < 0.5 s thì để yên (tua liên tục gây giật); đang dừng thì khớp đúng khung hình.
-  if (Math.abs(el.currentTime - t) > (m.paused ? 0.05 : 0.5)) el.currentTime = t;
+  if (Math.abs(el.currentTime - t) > (m.paused ? 0.04 : 0.32)) el.currentTime = t;
   if (el.playbackRate !== rate) el.playbackRate = rate;
   if (m.paused) {
     if (!el.paused) el.pause();
   } else if (el.paused) {
     el.play().catch(() => {
+      if (el !== lbMedia() || !isFollowing() || lastMedia?.paused) return;
       // Trình duyệt chặn tự phát có tiếng → phát không tiếng, người xem bật tiếng sau.
       el.muted = true;
       el.play().then(
@@ -1544,6 +1614,12 @@ const showError = (msg) => {
 
 const load = async () => {
   if (!shareId) return showError("Thiếu mã share trong link.");
+  const initial = $("#initial-manifest");
+  if (initial) {
+    const m = JSON.parse(initial.textContent);
+    initial.remove();
+    return startViewer(m);
+  }
   const res = await fetch(`/api/view/${encodeURIComponent(shareId)}`, { credentials: "same-origin" });
   if (res.status === 401) {
     const body = await res.json().catch(() => ({}));
@@ -1556,8 +1632,12 @@ const load = async () => {
     const body = await res.json().catch(() => ({}));
     return showError(body.error || `HTTP ${res.status}`);
   }
+  startViewer(await res.json());
+};
+
+const startViewer = (manifest) => {
   $("#lock").hidden = true;
-  applyManifest(await res.json());
+  applyManifest(manifest);
   if (!myName) openNameGate();
   schedulePoll();
   connectLive();
@@ -1741,6 +1821,7 @@ $("#lb-next").addEventListener("click", () => step(1));
 $("#lb-info").addEventListener("click", () => {
   $("#lb-meta").hidden = !$("#lb-meta").hidden;
   refit(); // khung panel thông tin chiếm chỗ → co lại ảnh
+  sendView(true);
 });
 $("#lb-stage").addEventListener("click", (e) => {
   const img = e.target.closest("img.zoomable");
@@ -1781,6 +1862,7 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "i") {
     $("#lb-meta").hidden = !$("#lb-meta").hidden;
     refit();
+    sendView(true);
   }
 });
 

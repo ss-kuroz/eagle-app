@@ -9,6 +9,7 @@
     "devTools": false,
     "main": {
         "url": "index.html",
+        "alwaysOnTop": true,
         "width": 460,
         "height": 300,
         "minWidth": 380,

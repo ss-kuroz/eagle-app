@@ -160,6 +160,7 @@ export const createHandler = ({ store, token, log = false, notify = () => {}, li
     if (!bearerOk(req, token)) throw new HttpError(401, "sai hoặc thiếu token");
 
     if (parts[0] === "internal") {
+      if (url.pathname === "/internal/catalog" && req.method === "GET") return json(res, 200, await store.catalog());
       if (parts[1] === "manifest" && parts.length === 3 && req.method === "GET") {
         const m = await store.getManifest(parts[2]);
         return m ? json(res, 200, m) : json(res, 404, { error: "share không tồn tại" });

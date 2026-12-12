@@ -158,15 +158,36 @@ export const createStore = (root, { minFreeBytes = 5 * 1024 ** 3 } = {}) => {
     }
   };
 
-  const listShares = async () => {
+  const shareIds = async () => {
     let ids = [];
     try {
       ids = (await readdir(sharesDir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
     } catch (err) {
       if (err.code !== "ENOENT") throw err;
     }
+    return ids.filter((id) => SHARE_ID_RE.test(id));
+  };
+
+  // Read only published manifests. The admin list also walks every media file for disk usage.
+  const catalog = async () => {
     const shares = [];
-    for (const id of ids.filter((x) => SHARE_ID_RE.test(x))) {
+    for (const id of await shareIds()) {
+      const m = await getManifest(id);
+      if (!m) continue;
+      const items = Object.values(m.items || {});
+      const thumbs = [];
+      for (const item of items) {
+        if (item.thumb) thumbs.push(item.thumb);
+        if (thumbs.length === 4) break;
+      }
+      shares.push({ id, title: m.title, updatedAt: m.updatedAt, itemCount: items.length, passwordHash: m.passwordHash, thumbs });
+    }
+    return shares.sort((a, b) => b.updatedAt - a.updatedAt);
+  };
+
+  const listShares = async () => {
+    const shares = [];
+    for (const id of await shareIds()) {
       const files = await walk(join(sharesDir, id));
       const bytes = files.reduce((n, f) => n + f.size, 0);
       const m = await getManifest(id);
@@ -255,5 +276,5 @@ export const createStore = (root, { minFreeBytes = 5 * 1024 ** 3 } = {}) => {
     for (const f of await walk(tmpDir)) if (Date.now() - f.mtime > maxAgeMs) await rm(join(tmpDir, f.rel), { force: true });
   };
 
-  return { listShares, getManifest, putFile, putManifest, prune, remove, stat: statFile, filePath, freeBytes, cleanTmp };
+  return { catalog, listShares, getManifest, putFile, putManifest, prune, remove, stat: statFile, filePath, freeBytes, cleanTmp };
 };

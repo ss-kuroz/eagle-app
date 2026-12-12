@@ -4,6 +4,11 @@ Phần công khai của **View Share**: trang xem `/s/<mã>` cho folder Eagle đ
 được trên mọi trình duyệt (điện thoại, máy tính bảng, máy tính) và người xem không cần
 cài Eagle.
 
+Trang chủ `/` công khai danh sách các thư mục đang chia sẻ, mới cập nhật trước. Mỗi thẻ
+có tối đa 4 thumbnail. Khách chưa mở khóa chỉ thấy tên và đường dẫn của thư mục có mật khẩu.
+Ai vào trang chủ đều có thể mở các thư mục không đặt mật khẩu và sửa ghi chú, trạng thái.
+Worker lấy danh sách qua `/internal/catalog` của kho rồi lọc quyền trước khi trả `/api/catalog`.
+
 ```
 Plugin Eagle ──Tailscale (LAN ~334 Mbit/s)──▶ server: eagle-view-share-store :8791
                                                    /var/lib/eagle-view-share
@@ -98,6 +103,9 @@ Cho mọi người xem theo view của một người (chủ): folder, ảnh đa
 kiếm, ảnh đang ở đầu màn hình khi cuộn, zoom/pan ảnh (khớp theo điểm ảnh nên màn khác cỡ vẫn
 đúng chỗ), panel ⓘ và video đang phát.
 
+Khi cuộn hoặc kéo ảnh, trình duyệt gửi vị trí mới nhất mỗi 50 ms, kể cả khi thao tác
+chưa kết thúc. Đổi mục gửi ngay. Người theo chỉ căn lại vị trí khi bộ lọc và mục không đổi.
+
 Độ bền: lưới tải ảnh dần hay xoay màn hình thì người theo tự neo lại đúng ô; chủ mở item mà
 manifest của người theo chưa có thì người theo tải manifest mới rồi áp lại. Socket chết ngầm
 (đổi mạng, máy ngủ, tắt màn hình) được phát hiện bằng ping 15 s / 40 s không có phản hồi, và
@@ -110,7 +118,8 @@ chủ, còn chủ gửi lại view hiện tại (đổi view lúc mất mạng k
   chỉ còn nút sync (→ **Thôi theo** / **Xin làm chủ**) và nút **🔊 Bật tiếng** khi video
   phải phát không tiếng.
 - **Video/audio phát cùng nhau**: chủ bấm play/pause, tua, đổi tốc độ là người theo làm
-  y hệt; khi đang phát, chủ gửi vị trí mỗi 2 s, người theo lệch quá 0,5 s thì tự tua lại
+  tương tự. Hai bên ước lượng độ trễ qua ping. Chủ báo khi chờ tải và khi phát tiếp,
+  gửi vị trí mỗi 2 s trong lúc phát. Người theo lệch quá 0,32 s thì tự tua lại
   (đang dừng thì khớp đúng khung hình). Người vào theo giữa chừng nhảy đúng vị trí hiện tại.
   Trình duyệt chặn tự phát có tiếng (hay gặp trên iPhone) thì video phát không tiếng kèm
   nhắc bấm 🔊; người theo tự pause thì nhịp 2 s kế tiếp kéo lại theo chủ.
@@ -154,14 +163,15 @@ Plugin nén lúc publish / live sync, file gốc vẫn upload nguyên vẹn:
   `{ type: "manifest" }` qua WebSocket (không request Worker nào); viewer tải lại với
   `?want=<updatedAt>` để bỏ qua cache cũ (thực đo local ~0,1 s). Viewer chỉ còn hỏi
   `?since=` làm dự phòng: 5 phút khi đang nối realtime, 15 s khi mất kết nối.
-- **Manifest**: ≤ 5 s coi là mới; 5–30 s thì trả ngay bản đang có và làm mới ở nền
-  (stale-while-revalidate), nên request file gần như không bao giờ phải chờ một vòng VPC
-  (~120–340 ms). Các request đồng thời (lưới tải 100 ảnh cùng lúc) dùng chung một lần hỏi kho.
-  Không có tin báo thì đổi, ngừng share hoặc đặt mật khẩu có hiệu lực sau tối đa ~30 s.
+- Worker nhúng manifest công khai tối đa 512 Ki ký tự vào HTML để lưới hiện ngay
+  khi tải xong trang. Share có mật khẩu hoặc manifest lớn vẫn dùng API riêng.
+  Các yêu cầu đồng thời dùng chung một lần đọc kho. Trong giây cuối của TTL 5 giây,
+  Worker làm mới ở nền. Hết TTL thì chờ kho kiểm tra lại quyền và danh sách file.
 - **File** được lưu trong `caches.default`, immutable 1 năm (vì key có version). Share có
   mật khẩu cũng cache ở edge: Worker kiểm cookie trước rồi mới đọc cache, key nằm ở host
   nội bộ (`pw-files.internal`) và trình duyệt vẫn nhận `private`. Request có Range mà cache trượt thì được chuyển
-  thẳng cho kho, đồng thời kéo bản đầy đủ về cache ở nền (object ≤ 200 MB). Trước khi
+  thẳng cho kho. Khi nhận đủ file qua `bytes=0-`, Worker lưu chính luồng đó vào cache.
+  Khi chỉ nhận một phần, Worker tải bản đầy đủ ở nền một lần trong cùng isolate (≤ 200 MB). Trước khi
   trả bất kỳ file nào, Worker luôn kiểm manifest: share đã ngừng hoặc item đã bỏ trả 404
   dù edge vẫn còn bản cache. Header `x-vs-cache` (hit/miss/bypass) và `server-timing`
   giúp đo độ trễ.

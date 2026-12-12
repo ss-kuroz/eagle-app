@@ -16,6 +16,7 @@
     "devTools": false,
     "main": {
         "url": "index.html",
+        "alwaysOnTop": true,
         "width": 760,
         "height": 720,
         "minWidth": 460,

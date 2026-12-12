@@ -32,11 +32,9 @@
 const SHARE_ID_RE = /^[A-Za-z0-9_-]{6,40}$/;
 const FILE_KEY_RE = /^i\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_.-]{1,64}\/(thumb|file|preview|display)(-[a-z0-9]{1,8})?\.[a-z0-9]{1,10}$/;
 const STORE_ORIGIN = "http://127.0.0.1:8791";
-// Manifest: ≤ 5 s coi là mới; 5–30 s trả ngay bản đang có rồi làm mới nền (stale-while-
-// revalidate) → request file không phải chờ một vòng VPC; > 30 s thì chờ bản mới. Kho không
+// Manifest: làm mới nền trong giây cuối của TTL. Hết 5 s thì chờ bản mới. Kho không
 // truy cập được → dùng bản cuối cùng đọc được (giữ 7 ngày ở Cache API của colo).
 const FRESH_MS = 5000;
-const STALE_MS = 30000;
 const KEEP_S = 7 * 86400;
 const DOWN_BACKOFF_MS = 10000; // kho vừa lỗi → khỏi thử lại ngay ở mỗi request
 const CACHE_MAX_BYTES = 200 * 1024 * 1024; // object lớn hơn không đưa vào edge cache
@@ -145,7 +143,7 @@ const fetchManifest = (env, id) => {
 
 /**
  * fresh: bỏ qua cache (viewer vừa được báo manifest mới qua WebSocket). ctx: để làm mới nền.
- * Share đã ngừng / item đã bỏ hết được phục vụ sau ≤ 30 s (khi kho còn sống).
+ * Sau 5 s phải kiểm tra lại cả quyền xem lẫn danh sách file trước khi trả cache.
  */
 const loadManifest = async (env, id, { fresh = false, ctx = null } = {}) => {
   if (fresh) return fetchManifest(env, id);
@@ -159,12 +157,10 @@ const loadManifest = async (env, id, { fresh = false, ctx = null } = {}) => {
     }
   }
   const age = hit ? Date.now() - hit.at : Infinity;
-  if (age < FRESH_MS) return hit.m;
   const downRecently = Date.now() - storeDownAt < DOWN_BACKOFF_MS;
-  if (hit && (age < STALE_MS || downRecently)) {
-    if (!downRecently) {
-      const p = fetchManifest(env, id).catch(() => {});
-      ctx?.waitUntil(p);
+  if (hit && (age < FRESH_MS || downRecently)) {
+    if (ctx && age >= FRESH_MS - 1000 && !downRecently) {
+      ctx.waitUntil(fetchManifest(env, id).catch(() => {}));
     }
     return hit.m;
   }
@@ -176,9 +172,12 @@ const loadManifest = async (env, id, { fresh = false, ctx = null } = {}) => {
   }
 };
 
+const manifestFiles = new WeakMap();
 const referencedKeys = (m) => {
+  if (manifestFiles.has(m)) return manifestFiles.get(m);
   const keys = new Set();
   for (const it of Object.values(m.items || {})) for (const k of [it.thumb, it.file, it.display, it.preview]) if (k) keys.add(k);
+  manifestFiles.set(m, keys);
   return keys;
 };
 
@@ -222,6 +221,7 @@ const forCache = (res) => {
   return out;
 };
 
+const warming = new Set();
 const serveFile = async (req, env, ctx, id, key, url) => {
   if (!SHARE_ID_RE.test(id) || !FILE_KEY_RE.test(key)) return fail(404, "không có file");
   const t0 = Date.now();
@@ -264,15 +264,24 @@ const serveFile = async (req, env, ctx, id, key, url) => {
 
   if (cacheable && !head) {
     const size = Number((up.headers.get("content-range") || "").split("/")[1] || up.headers.get("content-length") || 0);
-    if (up.status === 200 && size <= CACHE_MAX_BYTES) {
-      ctx.waitUntil(caches.default.put(keyed(null), forCache(res.clone())).catch(() => {}));
-    } else if (up.status === 206 && size && size <= CACHE_MAX_BYTES) {
-      // Tua video: trả range ngay, kéo bản đầy đủ về cache ở nền cho lần sau.
-      ctx.waitUntil(
-        storeFetch(env, path)
-          .then((full) => (full.status === 200 ? caches.default.put(keyed(null), forCache(decorate(full, { key, m, dl: false }))) : null))
-          .catch(() => {}),
-      );
+    if ([200, 206].includes(up.status) && size > 0 && size <= CACHE_MAX_BYTES && !warming.has(canonical)) {
+      warming.add(canonical);
+      const fill = async () => {
+        // A browser's bytes=0- already contains the whole video. Cache that stream as
+        // a 200 response, leaving the original 206 and Content-Range for the player.
+        const complete = up.headers.get("content-range") === 'bytes 0-' + (size - 1) + '/' + size;
+        let full;
+        if (up.status === 200 || complete) {
+          full = new Response(res.clone().body, { headers: res.headers });
+          full.headers.delete("content-range");
+        } else {
+          const file = await storeFetch(env, path);
+          if (file.status !== 200) return;
+          full = decorate(file, { key, m, dl: false });
+        }
+        await caches.default.put(keyed(null), forCache(full));
+      };
+      ctx.waitUntil(fill().catch(() => {}).finally(() => warming.delete(canonical)));
     }
   }
   return res;
@@ -283,7 +292,7 @@ const serveFile = async (req, env, ctx, id, key, url) => {
 const escapeAttr = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 const serveViewer = async (req, env, ctx, id, url) => {
-  const page = await env.ASSETS.fetch(new Request(new URL("/viewer.html", url)));
+  const pageRequest = env.ASSETS.fetch(new Request(new URL("/viewer.html", url)));
   let m = null;
   let down = false;
   try {
@@ -296,11 +305,23 @@ const serveViewer = async (req, env, ctx, id, url) => {
   const count = m ? Object.keys(m.items || {}).length : 0;
   const desc = m ? (m.passwordHash ? "Share có mật khẩu" : `${count} mục`) : down ? "" : "Link không còn tồn tại";
   let image = null;
+  const preloads = [];
   if (m && !m.passwordHash) {
-    const first = Object.values(m.items || {}).find((it) => it.thumb);
+    const items = Object.values(m.items || {});
+    const first = items.find((it) => it.thumb);
     if (first) image = new URL(`/f/${id}/${first.thumb}`, url).href;
+    // Start the default grid alongside viewer.js. Never speculate on originals or video.
+    if (items.length <= 2000 && req.headers.get("save-data") !== "on") {
+      const visible = m.root?.items?.length ? m.root.items.map(key => m.items[key]).filter(Boolean) : items;
+      for (const it of visible.sort((a, b) => (b.importedAt || 0) - (a.importedAt || 0)).slice(0, 4)) {
+        if (it.thumb && FILE_KEY_RE.test(it.thumb) && it.thumb.split("/")[3].startsWith("thumb")) {
+          preloads.push(`<link rel="preload" as="image" href="/f/${id}/${it.thumb}">`);
+        }
+      }
+    }
   }
   const meta = [
+    ...new Set(preloads),
     `<meta property="og:title" content="${escapeAttr(title)}">`,
     `<meta property="og:description" content="${escapeAttr(desc)}">`,
     `<meta property="og:type" content="website">`,
@@ -308,7 +329,16 @@ const serveViewer = async (req, env, ctx, id, url) => {
     image ? `<meta property="og:image" content="${escapeAttr(image)}">` : "",
     `<meta name="twitter:card" content="${image ? "summary_large_image" : "summary"}">`,
   ].join("");
+  // Reuse the public manifest we just read. Keep locked shares on the cookie-checked API.
+  const initial = m && !m.passwordHash ? JSON.stringify(publicManifest(m)) : "";
+  const page = await pageRequest;
   return new HTMLRewriter()
+    .on("body", { element(el) {
+      if (initial && initial.length <= 512 * 1024) {
+        el.append('<script id="initial-manifest" type="application/json">' +
+          initial.replace(/</g, "\\u003c") + '</script>', { html: true });
+      }
+    } })
     .on("title", { element: (el) => el.setInnerContent(title) })
     .on("head", { element: (el) => el.append(meta, { html: true }) })
     .transform(
@@ -317,6 +347,23 @@ const serveViewer = async (req, env, ctx, id, url) => {
         headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex" },
       }),
     );
+};
+
+const serveCatalog = async (req, env) => {
+  const res = await storeFetch(env, "/internal/catalog");
+  if (!res.ok) throw new StoreDown(`catalog HTTP ${res.status}`);
+  const shares = [];
+  for (const row of await res.json()) {
+    const { id, title, itemCount, updatedAt } = row;
+    if (!SHARE_ID_RE.test(id)) continue;
+    if (!(await isUnlocked(req, env, id, row))) {
+      shares.push({ id, title, locked: true });
+      continue;
+    }
+    const thumbs = row.thumbs.filter(key => FILE_KEY_RE.test(key) && key.split("/")[3].startsWith("thumb"));
+    shares.push({ id, title, itemCount, updatedAt, thumbs });
+  }
+  return json({ shares }, 200, { "x-robots-tag": "noindex, nofollow" });
 };
 
 const handleView = async (req, env, ctx, parts) => {
@@ -366,6 +413,7 @@ export default {
     const url = new URL(req.url);
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     try {
+      if (url.pathname === "/api/catalog" && req.method === "GET") return await serveCatalog(req, env);
       if (parts[0] === "api" && parts[1] === "view") return await handleView(req, env, ctx, parts.slice(2));
       if (parts[0] === "f" && parts.length >= 3 && (req.method === "GET" || req.method === "HEAD")) {
         return await serveFile(req, env, ctx, parts[1], parts.slice(2).join("/"), url);
