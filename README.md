@@ -2,7 +2,7 @@
 
 Plugin cho [Eagle](https://eagle.cool).
 
-- [Video Downloader Kuro](https://github.com/ss-kuroz/video-downloader-kuro/releases) tích hợp ReDownload từ phiên bản 3.1.2. Chọn mục có URL trong Eagle rồi mở **Video Downloader Kuro → ReDownload → Tải lại mục đã chọn**. Plugin kiểm tra video trước khi thay file và cập nhật Title, Notes nếu nguồn có dữ liệu.
+- [Video Downloader Kuro](https://github.com/ss-kuroz/video-downloader-kuro/releases) từ bản 3.1.4 tự tải lại video có URL đang chọn khi mở plugin từ menu chuột phải hoặc thanh công cụ. Kuro hỏi trước khi ghi đè Title, Notes đã chỉnh sửa. Nếu không chọn video có URL, Kuro mở bảng tải mới.
 - `split video into gifs/`: cắt video theo cảnh thành GIF
 - `video scene picker/`: lấy ảnh từng cảnh trong video
 - `view-share/`, `view-share-folder/`: share folder Eagle thành trang web
