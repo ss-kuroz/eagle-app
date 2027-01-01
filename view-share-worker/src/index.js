@@ -18,9 +18,8 @@
  *
  * Cache: file → Cache API (caches.default), immutable (key có version); share có mật khẩu
  * kiểm cookie trước rồi mới đọc cache (key ở host nội bộ). Mọi request đọc manifest trước
- * và chỉ phục vụ key manifest còn tham chiếu. Manifest: ≤ 5 s là mới, 5–30 s trả bản đang có
- * + làm mới nền, các request đồng thời dùng chung một lần hỏi kho → share đã ngừng / item
- * đã bỏ hết được phục vụ sau ≤ 30 s. Kho không truy cập được → dùng manifest cuối cùng đọc
+ * và chỉ phục vụ key manifest còn tham chiếu. Manifest: TTL 5 s, làm mới nền trong giây cuối.
+ * Chỉ chia sẻ dữ liệu đã đọc xong. Kho không truy cập được → dùng manifest cuối cùng đọc
  * được (≤ 7 ngày) để vẫn xem được ảnh đã có ở edge. Range miss → chuyển thẳng range cho kho
  * + làm ấm cache nền.
  *
@@ -108,7 +107,10 @@ const manifestCache = new Map(); // id → { m, at }
  */
 const manifestKey = (id) => new Request(`https://manifest.internal/${encodeURIComponent(id)}`);
 
-const inflight = new Map(); // id → Promise<manifest>: 100 ảnh cùng lúc chỉ hỏi kho 1 lần
+// Workers may cancel a request without running finally. Never share its Promise or
+// Response with another request. A short-lived marker only hints when to recheck RAM.
+const reading = new Map();
+const READ_GRACE_MS = 350;
 let storeDownAt = 0;
 
 const remember = (id, m, at) => {
@@ -116,9 +118,22 @@ const remember = (id, m, at) => {
   if (manifestCache.size > 500) manifestCache.delete(manifestCache.keys().next().value);
 };
 
-const fetchManifest = (env, id) => {
-  if (inflight.has(id)) return inflight.get(id);
-  const p = (async () => {
+const fetchManifest = async (env, id, { fresh = false } = {}) => {
+  const previous = manifestCache.get(id);
+  const other = reading.get(id);
+  if (!fresh && other) {
+    for (const delay of [15, 30, 50, 65, 90, 100]) {
+      const left = other.until - Date.now();
+      if (left <= 0 || reading.get(id) !== other) break;
+      await new Promise(resolve => setTimeout(resolve, Math.min(delay, left)));
+      const ready = manifestCache.get(id);
+      if (ready && ready !== previous && Date.now() - ready.at < FRESH_MS) return ready.m;
+    }
+  }
+  const ticket = { until: Date.now() + READ_GRACE_MS };
+  if (reading.size >= 500) reading.delete(reading.keys().next().value);
+  reading.set(id, ticket);
+  try {
     let res;
     try {
       res = await storeFetch(env, `/internal/manifest/${encodeURIComponent(id)}`);
@@ -130,15 +145,20 @@ const fetchManifest = (env, id) => {
     }
     const text = res.status === 404 ? "null" : await res.text();
     const m = JSON.parse(text);
+    // A newer request took over. Don't overwrite its cache with a late response.
+    if (reading.get(id) !== ticket) {
+      const latest = manifestCache.get(id);
+      return latest && latest !== previous ? latest.m : m;
+    }
     const at = Date.now();
     remember(id, m, at);
     await caches.default
       .put(manifestKey(id), new Response(text, { headers: { "cache-control": `max-age=${KEEP_S}`, "x-at": String(at) } }))
       .catch(() => {});
     return m;
-  })().finally(() => inflight.delete(id));
-  inflight.set(id, p);
-  return p;
+  } finally {
+    if (reading.get(id) === ticket) reading.delete(id);
+  }
 };
 
 /**
@@ -146,7 +166,7 @@ const fetchManifest = (env, id) => {
  * Sau 5 s phải kiểm tra lại cả quyền xem lẫn danh sách file trước khi trả cache.
  */
 const loadManifest = async (env, id, { fresh = false, ctx = null } = {}) => {
-  if (fresh) return fetchManifest(env, id);
+  if (fresh) return fetchManifest(env, id, { fresh: true });
   let hit = manifestCache.get(id);
   if (!hit || Date.now() - hit.at >= FRESH_MS) {
     const cached = await caches.default.match(manifestKey(id)).catch(() => null);
@@ -159,8 +179,8 @@ const loadManifest = async (env, id, { fresh = false, ctx = null } = {}) => {
   const age = hit ? Date.now() - hit.at : Infinity;
   const downRecently = Date.now() - storeDownAt < DOWN_BACKOFF_MS;
   if (hit && (age < FRESH_MS || downRecently)) {
-    if (ctx && age >= FRESH_MS - 1000 && !downRecently) {
-      ctx.waitUntil(fetchManifest(env, id).catch(() => {}));
+    if (ctx && age >= FRESH_MS - 1000 && !downRecently && !(reading.get(id)?.until > Date.now())) {
+      ctx.waitUntil(fetchManifest(env, id, { fresh: true }).catch(() => {}));
     }
     return hit.m;
   }

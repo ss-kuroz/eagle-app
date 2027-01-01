@@ -30,6 +30,7 @@ let shares = []; // /api/admin/shares (kể cả upload dở: orphan = true)
 let totalBytes = 0;
 let folder = null; // folder đang chọn { id, name }
 let job = null; // AbortController của publish tay
+let toggling = null;
 let visible = false;
 let folderTimer = null;
 
@@ -142,6 +143,7 @@ const syncFolder = async (force = false) => {
   if (job) return;
   if (!f) {
     folder = null;
+    $("#production").checked = false;
     $("#folder-name").textContent = "— chưa chọn folder —";
     $("#folder-info").textContent = "Chọn một folder ở sidebar của Eagle.";
     $("#result").hidden = true;
@@ -154,6 +156,7 @@ const syncFolder = async (force = false) => {
   $("#folder-info").textContent = "Đang đếm…";
   $("#title").value = existing && existing.title !== existing.source?.folderName ? existing.title : "";
   $("#title").placeholder = f.name;
+  $("#production").checked = existing?.options?.production === true;
   $("#use-pass").checked = Boolean(existing?.hasPassword);
   $("#password").value = "";
   $("#result").hidden = !existing;
@@ -171,18 +174,18 @@ const syncFolder = async (force = false) => {
 // ---------------------------------------------------------------- UI state
 
 const updateButtons = () => {
-  const busy = Boolean(job);
+  const busy = Boolean(job || toggling);
   const existing = folder ? shareForFolder(folder.id) : null;
   $("#btn-publish").disabled = busy || !folder || !api;
   $("#btn-publish").textContent = existing ? "Cập nhật share" : "Share folder này";
   $("#btn-publish-new").hidden = !existing;
   $("#btn-publish-new").disabled = busy || !api;
   $("#btn-unshare").hidden = !existing || busy;
-  $("#btn-cancel").hidden = !busy;
+  $("#btn-cancel").hidden = !job;
   $("#password").hidden = !$("#use-pass").checked;
   $("#password").placeholder = existing?.hasPassword ? "Để trống = giữ mật khẩu cũ" : "Mật khẩu";
   $("#d-previews").disabled = !bins;
-  for (const id of ["#use-pass", "#password", "#title", "#btn-test"]) $(id).disabled = busy;
+  for (const id of ["#production", "#use-pass", "#password", "#title", "#btn-test"]) $(id).disabled = busy || (id === "#production" && !folder);
   for (const b of document.querySelectorAll(".share button")) b.disabled = busy || b.dataset.off === "1";
 };
 
@@ -285,7 +288,7 @@ const publishSelected = async (forceNew = false) => {
     folderId: folder.id,
     share: existing,
     // Share có sẵn giữ tuỳ chọn của nó; share mới theo mặc định.
-    opts: existing ? es.optsOfShare(existing, defaults) : defaults,
+    opts: { ...(existing ? es.optsOfShare(existing, defaults) : defaults), production: $("#production").checked },
     password,
     title: $("#title").value.trim() || undefined,
   });
@@ -293,13 +296,21 @@ const publishSelected = async (forceNew = false) => {
 
 // ---------------------------------------------------------------- danh sách share
 
-const liveText = (s) => {
-  if (!s.options?.liveSync || !sync) return "";
-  const state = sync.state();
+const shareErrors = (id, state) => {
+  const live = state?.status.get(id);
+  const incoming = state?.noteErrors.get(id);
+  return [
+    live?.error ? `Live sync · ${live.error}` : "",
+    incoming ? `Web → Eagle · ${incoming}` : "",
+  ].filter(Boolean);
+};
+
+const liveText = (s, state) => {
+  if (!s.options?.liveSync || !state) return "";
   if (!state.watched.includes(s.id)) return '<span class="muted">· live sync (library khác)</span>';
   const stt = state.status.get(s.id);
   if (!stt) return '<span class="live-on">· live sync</span>';
-  if (stt.ok === false) return `<span class="live-err" title="${esc(stt.msg)}">· live sync lỗi: ${esc(String(stt.msg).slice(0, 60))}</span>`;
+  if (stt.ok === false && !stt.syncing) return "";
   return `<span class="live-on">· live sync ${esc(stt.syncing || !stt.at ? stt.msg : `${fmtTime(stt.at)} ✓`)}</span>`;
 };
 
@@ -310,11 +321,12 @@ const renderShares = () => {
     $("#shares").innerHTML = '<p class="muted">Chưa có share nào. Chọn folder rồi bấm “Share folder này”, hoặc dùng plugin “Share folder”.</p>';
     return;
   }
+  const state = sync?.state();
   const orphans = shares.filter((s) => s.orphan);
   const rows = shares
     .map((s) => {
       if (s.orphan) {
-        return `<div class="share orphan" data-id="${esc(s.id)}">
+        return `<div class="share orphan failed" data-id="${esc(s.id)}">
         <div class="meta"><b>Upload dở (chưa có trang)</b><span>${esc(`${s.objects} file · ${fmtSize(s.bytes)} · ${fmtDate(s.updatedAt)}`)}</span></div>
         <button data-act="delete" class="danger">Xoá file</button>
       </div>`;
@@ -330,8 +342,13 @@ const renderShares = () => {
       ].filter(Boolean);
       const live = Boolean(s.options?.liveSync);
       const off = here ? "0" : "1";
-      return `<div class="share ${cur ? "current" : ""}" data-id="${esc(s.id)}">
-        <div class="meta"><b title="${esc(`${s.source?.library || ""} › ${s.source?.folderName || ""}`)}">${esc(s.title)}</b><span>${esc(opts.join(" · "))} ${liveText(s)}</span></div>
+      const errors = shareErrors(s.id, state);
+      return `<div class="share ${cur ? "current" : ""} ${errors.length ? "failed" : ""}" data-id="${esc(s.id)}">
+        <div class="meta"><b title="${esc(`${s.source?.library || ""} › ${s.source?.folderName || ""}`)}">${esc(s.title)}</b><span>${esc(opts.join(" · "))} ${liveText(s, state)}</span>
+          ${errors.map(message => `<div class="share-error">⚠ ${esc(message)}</div>`).join("")}
+          <button class="production" data-act="production" role="switch" title="Cho phép người xem sửa mô tả và đổi trạng thái trên web" aria-checked="${s.options?.production === true}"
+            aria-label="Dùng cho sản xuất · ${esc(s.title)}">${toggling === s.id ? "Đang lưu…" : "Dùng cho sản xuất"}</button>
+        </div>
         <button data-act="copy">Copy link</button>
         <button data-act="open">Mở</button>
         <button data-act="live" data-off="${off}" class="${live ? "on" : ""}" title="${here ? "Bật/tắt tự cập nhật khi folder đổi" : "Folder thuộc library khác — mở library đó để chỉnh"}">${live ? "Live ✓" : "Live"}</button>
@@ -349,17 +366,11 @@ const renderShares = () => {
 
 const renderLiveState = (state) => {
   const n = state?.watched.length || 0;
-  const failed = [...(state?.status || [])].filter(([, x]) => x.ok === false);
-  const errs = failed.length;
-  const noteErr = state?.noteError;
+  const failed = shares.filter(s => !s.orphan && shareErrors(s.id, state).length);
   const pill = $("#live-state");
-  pill.textContent = n
-    ? `Live sync: ${n} folder${errs ? ` · ${errs} lỗi` : ""}${noteErr ? " · lỗi web → Eagle" : ""}`
-    : `Live sync: chưa có folder${noteErr ? " · lỗi web → Eagle" : ""}`;
-  pill.className = `pill ${errs || noteErr ? "err" : n ? "live" : ""}`;
-  // Rê chuột vào pill để xem lỗi cụ thể (tên share: nội dung lỗi).
-  const nameOf = (id) => shares.find((s) => s.id === id)?.title || id;
-  pill.title = [...failed.map(([id, x]) => `${nameOf(id)}: ${x.msg}`), noteErr ? `Ghi chú/status web → Eagle: ${noteErr}` : ""].filter(Boolean).join("\n");
+  pill.textContent = `Live sync: ${n} folder` + (failed.length ? ` · ${failed.length} link lỗi` : "");
+  pill.className = `pill ${failed.length ? "err" : n ? "live" : ""}`;
+  pill.title = failed.map(s => `${s.title} — ${shareErrors(s.id, state).join(" · ")}`).join("\n");
   if (visible) renderShares();
 };
 
@@ -392,7 +403,7 @@ const unshare = async (s) => {
 
 const onShareAction = async (e) => {
   const btn = e.target.closest("button[data-act]");
-  if (!btn || job) return;
+  if (!btn || job || toggling) return;
   if (btn.dataset.act === "cleanup") {
     const orphans = shares.filter((s) => s.orphan);
     if (!confirm(`Xoá ${orphans.length} upload dở (${fmtSize(orphans.reduce((n, s) => n + s.bytes, 0))}) trên server?\nChỉ làm khi không có máy nào đang publish.`)) return;
@@ -406,6 +417,28 @@ const onShareAction = async (e) => {
   const url = api.shareUrl(id);
   const defaults = st.publishOptions(readDefaultsUi());
   switch (btn.dataset.act) {
+    case "production": {
+      const enabled = s.options?.production !== true;
+      toggling = id;
+      renderShares();
+      try {
+        const result = await withLock(() => api.setProduction(id, enabled));
+        const current = shares.find(row => row.id === id);
+        if (current) {
+          current.options = { ...current.options, production: result.production };
+          current.updatedAt = result.updatedAt;
+          sync?.setShares(shares);
+        }
+        if (folder && shareForFolder(folder.id)?.id === id) $("#production").checked = enabled;
+      } catch (err) {
+        alert("Không lưu được chế độ sản xuất. " + err.message);
+      } finally {
+        toggling = null;
+        renderShares();
+        updateButtons();
+      }
+      break;
+    }
     case "copy":
       btn.textContent = (await copy(url)) ? "Đã copy ✓" : "Lỗi copy";
       setTimeout(() => (btn.textContent = "Copy link"), 1500);

@@ -24,8 +24,8 @@ const setup = async ({ leaderGraceMs = 200 } = {}) => {
   const base = `127.0.0.1:${server.address().port}`;
   const admin = (method, path, body) =>
     fetch(`http://${base}${path}`, { method, body: body && JSON.stringify(body), headers: { authorization: `Bearer ${TOKEN}` } });
-  const putManifest = (title = "t") =>
-    admin("PUT", `/api/admin/shares/${ID}/manifest`, { title, root: { id: "R", name: "R", items: ["A", "B"], children: [] }, items: { A: { name: "a", ext: "png" }, B: { name: "b", ext: "png" } } });
+  const putManifest = (title = "t", options) =>
+    admin("PUT", `/api/admin/shares/${ID}/manifest`, { title, options, root: { id: "R", name: "R", items: ["A", "B"], children: [] }, items: { A: { name: "a", ext: "png" }, B: { name: "b", ext: "png" } } });
   // Client WebSocket của Node không đặt được header → test qua một upgrade handler bọc thêm token.
   const client = (id = ID) =>
     new Promise((resolve, reject) => {
@@ -64,11 +64,46 @@ test("upgrade: sai token / share không tồn tại bị từ chối", async () 
   }
 });
 
+test("status chỉ bật khi dùng cho sản xuất, tạm dừng đồng bộ khi tắt", async () => {
+  const s = await setup();
+  withAuth(s.server);
+  const toggle = production => s.admin("PUT", `/api/admin/shares/${ID}/production`, { production });
+  const sync = async () => (await (await s.admin("GET", `/api/admin/shares/${ID}/eagle-sync`)).json()).statuses;
+  try {
+    await s.putManifest();
+    const a = await s.client();
+    const set = () => a.send({ type: "setStatus", item: "A", status: "done" });
+    set();
+    await sleep(80);
+    assert.match(a.last("error").message, /sản xuất/);
+    assert.deepEqual(await sync(), []);
+    assert.equal((await toggle(true)).status, 200);
+    set();
+    await sleep(80);
+    assert.equal((await sync())[0].status, "done");
+    await toggle(false);
+    await sleep(80);
+    assert.deepEqual(await sync(), []);
+    assert.deepEqual(a.last("statuses").statuses, {});
+    const b = await s.client();
+    await sleep(50);
+    assert.deepEqual(b.last("snapshot").statuses, {});
+    await toggle(true);
+    await sleep(80);
+    assert.deepEqual(b.last("statuses").statuses, { A: "done" });
+    a.ws.close();
+    b.ws.close();
+    await sleep(400);
+  } finally {
+    s.close();
+  }
+});
+
 test("status realtime + lưu bền + báo manifest + ngừng share", async () => {
   const s = await setup();
   withAuth(s.server);
   try {
-    await s.putManifest();
+    await s.putManifest("t", { production: true });
     const a = await s.client();
     const b = await s.client();
     await sleep(50);
@@ -89,7 +124,7 @@ test("status realtime + lưu bền + báo manifest + ngừng share", async () =>
     await sleep(50);
     assert.deepEqual(c.msgs[0].statuses, { A: "done" });
     // plugin ghi manifest → mọi client nhận tin báo
-    const r = await (await s.putManifest("t2")).json();
+    const r = await (await s.putManifest("t2", { production: true })).json();
     await sleep(50);
     assert.equal(b.last("manifest").updatedAt, r.updatedAt);
     // nhập status cũ: không ghi đè
@@ -222,12 +257,42 @@ test("tên không được trùng trong share (không phân biệt hoa thường
   }
 });
 
+test("mô tả chỉ đọc mặc định và khóa lại ngay trên kết nối đang mở", async () => {
+  const s = await setup();
+  withAuth(s.server);
+  const toggle = production => s.admin("PUT", `/api/admin/shares/${ID}/production`, { production });
+  try {
+    await s.putManifest();
+    const a = await s.client();
+    const edit = text => a.send({ type: "setNote", item: "A", text, force: true });
+    edit("blocked");
+    await sleep(80);
+    assert.equal(a.last("error").note, true);
+    assert.deepEqual(await s.live.pendingNotes(ID), []);
+    await toggle(true);
+    edit("saved");
+    await sleep(80);
+    assert.equal(a.last("note").note.text, "saved");
+    await toggle(false);
+    edit("blocked again");
+    a.send({ type: "resolveNote", item: "A" });
+    await sleep(80);
+    assert.equal(a.msgs.filter(m => m.type === "error" && m.note).length, 3);
+    assert.equal((await s.live.pendingNotes(ID))[0].text, "saved");
+    a.ws.close();
+    await sleep(400);
+  } finally {
+    s.close();
+  }
+});
+
 test("ghi chú: realtime, plugin lấy về + xác nhận, manifest mới dọn lớp phủ", async () => {
   const s = await setup();
   withAuth(s.server);
   const put = (annA = "") =>
     s.admin("PUT", `/api/admin/shares/${ID}/manifest`, {
       title: "t",
+      options: { production: true },
       root: { id: "R", name: "R", items: ["A", "B"], children: [] },
       items: { A: { name: "a", ext: "png", annotation: annA }, B: { name: "b", ext: "png" } },
     });
@@ -287,6 +352,7 @@ test("ghi chú: chặn ghi đè ngầm, người đang sửa, conflict với Eag
   const put = (annA = "") =>
     s.admin("PUT", `/api/admin/shares/${ID}/manifest`, {
       title: "t",
+      options: { production: true },
       root: { id: "R", name: "R", items: ["A", "B"], children: [] },
       items: { A: { name: "a", ext: "png", annotation: annA }, B: { name: "b", ext: "png" } },
     });
@@ -360,6 +426,7 @@ test("status ↔ tag Eagle: plugin ghi tag, sửa tag trong Eagle thì web đổ
   const put = (tagsA = [], tagsB = []) =>
     s.admin("PUT", `/api/admin/shares/${ID}/manifest`, {
       title: "t",
+      options: { production: true },
       root: { id: "R", name: "R", items: ["A", "B"], children: [] },
       items: { A: { name: "a", ext: "png", tags: tagsA }, B: { name: "b", ext: "png", tags: tagsB } },
     });

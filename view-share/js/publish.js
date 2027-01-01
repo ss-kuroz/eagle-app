@@ -410,13 +410,24 @@ const httpCall = (method, url, { headers = {}, body, signal, onBytes } = {}) =>
       res.on("error", reject);
     });
     const onAbort = () => req.destroy(new Error("Đã huỷ"));
-    if (signal?.aborted) return onAbort();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    req.on("close", () => signal?.removeEventListener("abort", onAbort));
     req.on("error", reject);
+    if (signal?.aborted) return onAbort();
+    const connectTimer = setTimeout(() => {
+      req.destroy(Object.assign(new Error("Quá thời gian kết nối kho"), { code: "ETIMEDOUT" }));
+    }, 5000);
+    req.once("socket", (socket) => {
+      if (socket.connecting) socket.once("connect", () => clearTimeout(connectTimer));
+      else clearTimeout(connectTimer);
+    });
+    signal?.addEventListener("abort", onAbort, { once: true });
+    req.on("close", () => {
+      clearTimeout(connectTimer);
+      signal?.removeEventListener("abort", onAbort);
+    });
     req.setTimeout(120000, () => req.destroy(new Error(`${method} ${path || "/"}: hết thời gian chờ (120 s không có dữ liệu)`)));
     if (body?.path) {
       const rs = fs.createReadStream(body.path);
+      req.once("close", () => rs.destroy());
       if (onBytes) rs.on("data", (c) => onBytes(c.length));
       rs.on("error", (err) => req.destroy(err));
       rs.pipe(req);
@@ -440,19 +451,20 @@ const createApi = ({ baseUrl, publicUrl, token }) => {
   const call = async (method, p, { body, type, signal, okStatuses = [], onBytes } = {}) => {
     const headers = { authorization: `Bearer ${token}` };
     if (type) headers["content-type"] = type;
-    let res;
-    try {
-      res = await httpCall(method, base + p, { headers, body, signal, onBytes });
-    } catch (err) {
-      if (signal?.aborted) throw new Error("Đã huỷ");
-      // Chỉ lỗi mạng mới gợi ý server/Tailscale; lỗi khác là bug, in nguyên văn.
-      const net = /^(ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|ENOTFOUND|EAI_AGAIN|EPIPE)$/.test(err.code || "");
-      throw new Error(
-        net
-          ? `Không kết nối được kho ${base} (${err.code}) — server tắt hoặc Tailscale chưa bật?`
-          : `Lỗi khi gọi kho ${base}: ${err.code ? `${err.code} ` : ""}${err.message}`,
-      );
-    }
+    const request = async () => {
+      try {
+        return await httpCall(method, base + p, { headers, body, signal, onBytes });
+      } catch (err) {
+        if (signal?.aborted) throw new Error("Đã huỷ");
+        const networkError = /^(ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|ENOTFOUND|EAI_AGAIN|EPIPE)$/.test(err.code || "");
+        const failure = new Error(networkError
+          ? `Không kết nối được kho ${base} (${err.code}). Kiểm tra Tailscale và cổng kho, rồi thử kết nối lại.`
+          : `Lỗi khi gọi kho ${base}: ${err.code ? `${err.code} ` : ""}${err.message}`);
+        failure.retryable = networkError;
+        throw failure;
+      }
+    };
+    const res = method === "GET" ? await withRetry(request, signal, (err) => err.retryable) : await request();
     if (okStatuses.includes(res.status)) return { status: res.status, data: null };
     let data = null;
     try {
@@ -478,6 +490,8 @@ const createApi = ({ baseUrl, publicUrl, token }) => {
     /** → { shares: [{ id, title, bytes, objects, orphan, … }], totalBytes, freeBytes } */
     list: async (signal) => (await call("GET", "/api/admin/shares", { signal })).data,
     get: async (id, signal) => (await call("GET", sp(id), { signal, okStatuses: [404] })).data,
+    setProduction: async (id, production) =>
+      (await call("PUT", `${sp(id)}/production`, { body: JSON.stringify({ production }), type: "application/json" })).data,
     remove: async (id, signal) => (await call("DELETE", sp(id), { signal })).data,
     /** Ghi chú sửa trên web chưa vào Eagle → [{ item, text, at }] (share không còn → []). */
     notes: async (id, signal) => (await call("GET", `${sp(id)}/notes`, { signal, okStatuses: [404] })).data?.notes || [],
@@ -499,7 +513,8 @@ const createApi = ({ baseUrl, publicUrl, token }) => {
   };
 };
 
-const withRetry = async (fn, signal) => {
+const withRetry = async (fn, signal, shouldRetry = (err) =>
+  !err.status || err.status >= 500 || err.status === 408 || err.status === 429) => {
   let last;
   for (let attempt = 0; attempt < RETRIES; attempt++) {
     if (signal?.aborted) throw new Error("Đã huỷ");
@@ -507,9 +522,7 @@ const withRetry = async (fn, signal) => {
       return await fn();
     } catch (err) {
       last = err;
-      // 4xx (trừ 408/429) là lỗi logic, thử lại vô ích.
-      if (err.status && err.status < 500 && err.status !== 408 && err.status !== 429) throw err;
-      if (signal?.aborted) throw err;
+      if (signal?.aborted || !shouldRetry(err) || attempt === RETRIES - 1) throw err;
       await new Promise((r) => setTimeout(r, 800 * 2 ** attempt));
     }
   }
@@ -559,6 +572,8 @@ const publish = async ({ api, shareId, snapshot, options = {}, onProgress = () =
   });
   manifest.options.previews = Boolean(options.previews);
   manifest.options.liveSync = Boolean(options.liveSync);
+  // Let the store preserve the latest toggle during background uploads.
+  if (!prev || options.production !== undefined) manifest.options.production = options.production === true;
 
   // Một upload lỗi thì dừng các upload còn lại trước khi dọn R2.
   const inner = new AbortController();

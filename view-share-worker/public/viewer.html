@@ -14,7 +14,7 @@
     <div class="row">
       <h1 id="title">Đang tải…</h1>
       <span id="count" class="muted"></span>
-      <span id="live" class="live" title="Status cập nhật realtime"></span>
+      <span id="live" class="live" title="Cập nhật realtime"></span>
       <button id="sync-btn" class="sync-btn" type="button" title="Cho mọi người xem theo view của một người">Sync view</button>
     </div>
     <nav id="crumbs" aria-label="Folder"></nav>
@@ -39,7 +39,7 @@
       </label>
       <input id="zoom" type="range" min="120" max="360" step="20" value="200" aria-label="Cỡ ảnh">
     </div>
-    <div id="stbar" class="stbar" role="radiogroup" aria-label="Lọc theo status">
+    <div id="stbar" class="stbar" role="radiogroup" aria-label="Lọc theo status" hidden>
       <button data-v="" role="radio">Tất cả <span></span></button>
       <button data-v="todo" data-st="todo" role="radio">Chưa làm <span></span></button>
       <button data-v="done" data-st="done" role="radio">Đã làm <span></span></button>
@@ -66,7 +66,7 @@
   <section id="name-gate" class="lock name-gate" hidden>
     <form id="name-form">
       <h2>Bạn tên gì?</h2>
-      <p class="muted">Mọi người trong share thấy tên này khi bạn đổi status, ghi chú hay dẫn sync view.</p>
+      <p class="muted">Mọi người trong share thấy tên này khi bạn chỉnh sửa hoặc dẫn Sync view.</p>
       <input id="name-input" maxlength="40" autocomplete="nickname" enterkeyhint="go" placeholder="Tên của bạn" required>
       <button type="submit">Vào xem</button>
       <button id="name-cancel" class="ghost" type="button" hidden>Huỷ</button>
@@ -84,7 +84,8 @@
       <span id="lb-name" class="lb-name"></span>
       <button id="lb-sync" class="lb-sync" type="button" hidden></button>
       <button id="lb-orig" class="lb-orig" type="button" hidden></button>
-      <button id="lb-info" title="Thông tin (i)">ⓘ</button>
+      <button id="lb-note-view" type="button" title="Sửa mô tả (N)" aria-label="Sửa mô tả" hidden>✎</button>
+      <button id="lb-info" title="Chi tiết (I)" aria-label="Chi tiết" aria-controls="lb-meta">ⓘ</button>
       <a id="lb-dl" title="Tải file gốc" download>⤓</a>
       <button id="lb-close" title="Đóng (Esc)">✕</button>
     </div>
@@ -93,12 +94,18 @@
       <button id="lb-prev" class="lb-nav prev" aria-label="Trước">‹</button>
       <div id="lb-stage" class="lb-stage"></div>
       <button id="lb-next" class="lb-nav next" aria-label="Sau">›</button>
-      <aside id="lb-meta" class="lb-meta" hidden></aside>
+      <aside id="lb-meta" class="lb-meta" hidden>
+        <div id="lb-meta-fields"></div>
+        <section id="lb-description" hidden>
+          <strong>Mô tả</strong>
+          <div id="lb-note-read"></div>
+          <small id="lb-note-by" class="muted"></small>
+        </section>
+      </aside>
       <div id="lb-stamp" class="stamp" hidden></div>
     </div>
-    <div id="lb-note" class="lb-note">
+    <div id="lb-note" class="lb-note" hidden>
       <div id="lb-note-alert" class="lb-note-alert" hidden></div>
-      <button id="lb-note-view" class="lb-note-view" type="button" title="Sửa ghi chú (N)"></button>
       <form id="lb-note-form" class="lb-note-form" hidden>
         <div id="lb-note-conflict" class="lb-note-conflict" hidden></div>
         <textarea id="lb-note-text" rows="3" maxlength="4000" placeholder="Ghi chú cho item này (đồng bộ vào Eagle)…" enterkeyhint="enter"></textarea>
@@ -109,7 +116,7 @@
         </div>
       </form>
     </div>
-    <div id="lb-status" class="lb-status" role="radiogroup" aria-label="Status">
+    <div id="lb-status" class="lb-status" role="radiogroup" aria-label="Status" hidden>
       <button data-st="todo" role="radio" title="Chưa làm (1)">Chưa làm</button>
       <button data-st="done" role="radio" title="Đã làm (2)">Đã làm</button>
       <button data-st="hold" role="radio" title="Tạm hoãn (3)">Tạm hoãn</button>

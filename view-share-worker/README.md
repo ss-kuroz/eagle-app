@@ -6,7 +6,8 @@ cài Eagle.
 
 Trang chủ `/` công khai danh sách các thư mục đang chia sẻ, mới cập nhật trước. Mỗi thẻ
 có tối đa 4 thumbnail. Khách chưa mở khóa chỉ thấy tên và đường dẫn của thư mục có mật khẩu.
-Ai vào trang chủ đều có thể mở các thư mục không đặt mật khẩu và sửa ghi chú, trạng thái.
+Ai vào trang chủ đều có thể mở các thư mục không đặt mật khẩu.
+Chỉ thư mục dùng cho sản xuất mới cho phép sửa ghi chú và đổi trạng thái.
 Worker lấy danh sách qua `/internal/catalog` của kho rồi lọc quyền trước khi trả `/api/catalog`.
 
 ```
@@ -31,6 +32,16 @@ Người xem ──▶ Worker eagle-view-share ──VPC service eagle-view-shar
   cấp cookie HMAC 30 ngày. Đổi mật khẩu thì mọi cookie cũ mất hiệu lực.
 
 ## Status quay/chụp
+
+Trong Eagle, chọn folder rồi mở **View Share**. Đánh dấu **Dùng cho sản xuất** và
+bấm **Share folder này** hoặc **Cập nhật share**. Với link đã chia sẻ, gạt công tắc
+**Dùng cho sản xuất** ngay dưới tên trong **Các share** để lưu ngay, không phải tải lại file.
+Tùy chọn được lưu riêng cho từng
+share. Live sync và plugin Share folder giữ nguyên lựa chọn khi cập nhật.
+
+Mặc định tắt, kể cả link cũ chưa đánh dấu. Khi tắt, trang ẩn bộ lọc, nút và con dấu,
+vô hiệu hóa phím 1/2/3 và ngừng đồng bộ trạng thái với Eagle. Tag trong Eagle vẫn giữ
+nguyên. Bật lại sẽ tiếp tục đồng bộ các thay đổi còn chờ. Sync View hoạt động ở cả hai chế độ.
 
 Mỗi ảnh có một status: **Chưa làm** (xám, mặc định), **Đã làm** (xanh lá) và **Tạm
 hoãn** (vàng). Hai status sau hiện con dấu và phủ một lớp màu tương ứng lên ảnh, ở lưới lẫn
@@ -67,11 +78,14 @@ lightbox.
 
 ## Ghi chú (đồng bộ với Eagle)
 
-Ghi chú của một item chính là ô **annotation** của item đó trong Eagle.
+Ghi chú của một item chính là ô **annotation** của item đó trong Eagle. Khi tắt
+**Dùng cho sản xuất**, người xem chỉ đọc và tìm kiếm được mô tả. Các thay đổi đã lưu
+trước khi tắt vẫn được đồng bộ về Eagle.
 
-- Trong lightbox, bấm ô ghi chú dưới ảnh (hoặc phím **N**) để sửa; **Lưu** hoặc
+- Mở **ⓘ Chi tiết** (phím **I**) để đọc mô tả. Với link sản xuất, bấm **✎** hoặc
+  phím **N** để mở ô sửa dưới ảnh. Bấm **Lưu** hoặc
   Ctrl/⌘+Enter để lưu, Esc để huỷ. Chuyển sang ảnh khác khi đang sửa thì bản nháp tự
-  lưu. Ảnh có ghi chú hiện dấu ✎ vàng ở góc trên trái của ô lưới (rê chuột để đọc). Ô tìm
+  lưu. Chỉ khi bật chế độ sản xuất, ảnh có ghi chú mới hiện dấu ✎ trên thumbnail. Ô tìm
   kiếm tìm cả trong ghi chú.
 - Sửa trên web đi qua WebSocket tới kuro, mọi thiết bị đang xem thấy ngay. Kho giữ bản
   sửa như một lớp phủ lên annotation trong manifest (`notes` trong `live.json`).
@@ -165,7 +179,9 @@ Plugin nén lúc publish / live sync, file gốc vẫn upload nguyên vẹn:
   `?since=` làm dự phòng: 5 phút khi đang nối realtime, 15 s khi mất kết nối.
 - Worker nhúng manifest công khai tối đa 512 Ki ký tự vào HTML để lưới hiện ngay
   khi tải xong trang. Share có mật khẩu hoặc manifest lớn vẫn dùng API riêng.
-  Các yêu cầu đồng thời dùng chung một lần đọc kho. Trong giây cuối của TTL 5 giây,
+  Các yêu cầu đồng thời chỉ dùng chung dữ liệu đã tải xong. Nếu một lượt đọc kho
+  đang chạy, lượt khác kiểm tra lại bộ nhớ trong tối đa 350 ms rồi tự đọc nếu cần.
+  Trong giây cuối của TTL 5 giây,
   Worker làm mới ở nền. Hết TTL thì chờ kho kiểm tra lại quyền và danh sách file.
 - **File** được lưu trong `caches.default`, immutable 1 năm (vì key có version). Share có
   mật khẩu cũng cache ở edge: Worker kiểm cookie trước rồi mới đọc cache, key nằm ở host

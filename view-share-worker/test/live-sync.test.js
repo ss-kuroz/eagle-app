@@ -25,6 +25,39 @@ const TOKEN = process.env.VS_TOKEN;
 const STORE = process.env.VS_STORE || "http://127.0.0.1:8791";
 const logo = join(pluginDir, "logo.png");
 
+test("lỗi theo từng link, phục hồi không cần thay đổi nội dung folder", async () => {
+  const broken = new Set(["one", "two"]);
+  let missing = false;
+  const sync = createLiveSync({
+    getApi: () => ({ async eagleSync(id) {
+      if (broken.has(id)) throw Error("pull " + id);
+      return {};
+    } }),
+    es: {
+      sameLibrary: () => true, optsOfShare: () => ({}), titleFor: () => "test",
+      snapshotFolder: async () => {
+        if (missing) throw Error("missing folder");
+        return { source: {} };
+      },
+      signature: () => "same",
+    },
+  });
+  const list = ["one", "two", "ok"].map(id => ({ id, source: { folderId: id }, options: { liveSync: id === "one" } }));
+  sync.setShares(list);
+  sync.markPublished("one", "same");
+  missing = true;
+  await sync.tick();
+  assert.deepEqual([...sync.state().noteErrors], [["one", "pull one"], ["two", "pull two"]]);
+  assert.equal(sync.state().status.get("one").error, "missing folder");
+  missing = false;
+  broken.delete("one");
+  await sync.tick();
+  assert.equal(sync.state().status.has("one"), false);
+  assert.deepEqual([...sync.state().noteErrors.keys()], ["two"]);
+  sync.setShares([]);
+  assert.equal(sync.state().noteErrors.size, 0);
+});
+
 test("bản copy module trong view-share-folder khớp nguồn", () => {
   execFileSync(process.execPath, [join(here, "..", "..", "scripts", "sync-shared.mjs"), "--check"]);
 });
@@ -85,6 +118,10 @@ test("shareFolder + live sync: lần đầu đồng bộ, đổi thì chờ ổn
   let share = es.findShare(shares, eagle, "TOP");
   assert.equal(share.id, r1.id);
   assert.equal(share.options.liveSync, true);
+  assert.equal(share.options.production, false);
+  await api.setProduction(share.id, true);
+  share = es.findShare((await api.list()).shares, eagle, "TOP");
+  assert.equal(share.options.production, true);
   assert.equal(share.source.libraryPath, "C:/fake/Test.library");
   assert.equal(share.title, "Moodboard");
   // library khác → không phải share của folder này
@@ -97,6 +134,7 @@ test("shareFolder + live sync: lần đầu đồng bộ, đổi thì chờ ổn
     withLock: async (fn) => (locks++, fn()),
     onState: (s) => states.push(s),
   });
+  // Simulate a sync tick using the list fetched before the production checkbox changed.
   sync.setShares(shares);
   assert.deepEqual(sync.state().watched, [share.id]);
 
@@ -118,6 +156,7 @@ test("shareFolder + live sync: lần đầu đồng bộ, đổi thì chờ ổn
   share = shares.find((s) => s.id === share.id);
   assert.equal(share.itemCount, 3);
   assert.equal(share.title, "Moodboard v2"); // tiêu đề theo tên folder khi chưa đặt riêng
+  assert.equal(share.options.production, true);
 
   // Sửa metadata (tag) cũng được bắt
   eagle._items[0].tags = ["new-tag"];

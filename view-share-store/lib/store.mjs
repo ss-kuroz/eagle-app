@@ -233,23 +233,46 @@ export const createStore = (root, { minFreeBytes = 5 * 1024 ** 3 } = {}) => {
     return stale.length;
   };
 
+  // A production toggle must not race with publishing or removing the same share.
+  const writes = new Map();
+  const serialize = fn => (id, ...args) => {
+    const task = (writes.get(id) || Promise.resolve()).catch(() => {}).then(() => fn(id, ...args));
+    writes.set(id, task);
+    return task.finally(() => { if (writes.get(id) === task) writes.delete(id); });
+  };
+  const writeManifest = async (id, m) => {
+    const tmp = `${manifestPath(id)}.tmp`;
+    await writeFile(tmp, JSON.stringify(m), "utf8");
+    await rename(tmp, manifestPath(id));
+  };
+  const setProduction = async (id, production) => {
+    if (typeof production !== "boolean") throw new HttpError(400, "production phải là boolean");
+    const m = await getManifest(id);
+    if (!m) throw new HttpError(404, "chưa có share này");
+    m.options = { ...m.options, production };
+    m.updatedAt = Math.max(Date.now(), m.updatedAt + 1);
+    await writeManifest(id, m);
+    return { id, production, updatedAt: m.updatedAt };
+  };
+
   const putManifest = async (id, body) => {
     const err = validateManifest(body);
     if (err) throw new HttpError(400, err);
     const prev = await getManifest(id);
-    const now = Date.now();
+    const now = Math.max(Date.now(), (prev?.updatedAt || 0) + 1);
     const { password, ...rest } = body;
     let passwordHash = prev?.passwordHash || null;
     if (password === null || password === "") passwordHash = null;
     else if (typeof password === "string") passwordHash = await hashPassword(password);
     const m = { ...rest, v: MANIFEST_VERSION, id, passwordHash, createdAt: prev?.createdAt || now, updatedAt: now };
+    if (m.options?.production === undefined && prev?.options?.production === true) {
+      m.options = { ...m.options, production: true };
+    }
     const missing = [];
     for (const k of referencedKeys(m)) if (!(await exists(filePath(id, k)))) missing.push(k);
     if (missing.length) throw new HttpError(409, `còn ${missing.length} file chưa upload, vd ${missing[0]}`);
     await mkdir(shareDir(id), { recursive: true });
-    const tmp = `${manifestPath(id)}.tmp`;
-    await writeFile(tmp, JSON.stringify(m), "utf8");
-    await rename(tmp, manifestPath(id));
+    await writeManifest(id, m);
     const pruned = await prune(id);
     return { ok: true, id, itemCount: Object.keys(m.items).length, pruned, updatedAt: now };
   };
@@ -276,5 +299,6 @@ export const createStore = (root, { minFreeBytes = 5 * 1024 ** 3 } = {}) => {
     for (const f of await walk(tmpDir)) if (Date.now() - f.mtime > maxAgeMs) await rm(join(tmpDir, f.rel), { force: true });
   };
 
-  return { catalog, listShares, getManifest, putFile, putManifest, prune, remove, stat: statFile, filePath, freeBytes, cleanTmp };
+  return { catalog, listShares, getManifest, putFile, putManifest: serialize(putManifest),
+    setProduction: serialize(setProduction), prune, remove: serialize(remove), stat: statFile, filePath, freeBytes, cleanTmp };
 };

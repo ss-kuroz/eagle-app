@@ -194,6 +194,7 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
         const item = String(msg.item || "");
         if (!STATUSES.includes(msg.status)) return err(`status phải là ${STATUSES.join("/")}`, { item });
         const m = await getManifest(room.id);
+        if (m?.options?.production !== true) return err("Folder chưa bật dùng cho sản xuất", { item });
         if (!m?.items?.[item]) return err("không có item này trong share", { item });
         if (msg.status === "todo") delete room.statuses[item];
         else room.statuses[item] = msg.status;
@@ -206,6 +207,7 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
       case "setNote": {
         const item = String(msg.item || "");
         const m = await getManifest(room.id);
+        if (m?.options?.production !== true) return err("Ghi chú chỉ được xem khi chưa bật sản xuất", { item, note: true });
         if (!m?.items?.[item]) return err("không có item này trong share", { item, note: true });
         if (String(msg.text ?? "").length > MAX_NOTE_CHARS + 100) return err(`ghi chú tối đa ${MAX_NOTE_CHARS} ký tự`, { item, note: true });
         const text = cleanNote(msg.text);
@@ -235,6 +237,8 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
       case "resolveNote": {
         // Conflict với Eagle, người dùng chọn lấy bản trong Eagle (giữ bản web = setNote force).
         const item = String(msg.item || "");
+        const m = await getManifest(room.id);
+        if (m?.options?.production !== true) return err("Ghi chú chỉ được xem khi chưa bật sản xuất", { item, note: true });
         const cur = room.notes[item];
         if (!cur?.conflict) return undefined;
         const now = Date.now();
@@ -246,6 +250,7 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
         // Đang mở ô sửa ghi chú của item nào (null = đóng) → người khác thấy "X đang sửa…".
         if (!conn.cid) return undefined;
         const item = msg.item ? String(msg.item).slice(0, 64) : null;
+        if (item && !room.production) return undefined;
         const prev = conn.editing || null;
         if (prev === item) return undefined;
         conn.editing = item;
@@ -368,13 +373,14 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
     }
   };
 
-  const joinRoom = async (id, conn) => {
+  const joinRoom = async (id, conn, production) => {
     const room = await loadRoom(id);
+    room.production ??= production;
     if (room.gone) room.gone = false;
     room.conns.add(conn);
     conn.on("message", (text) => onMessage(room, conn, text).catch((e) => console.error(`live ${id}:`, e)));
     conn.on("close", () => onClose(room, conn));
-    send(conn, { type: "snapshot", hub: "kuro", statuses: room.statuses, notes: publicNotes(room.notes), editing: allEditors(room), sync: syncState(room) });
+    send(conn, { type: "snapshot", hub: "kuro", statuses: production ? room.statuses : {}, notes: publicNotes(room.notes), editing: allEditors(room), sync: syncState(room) });
   };
 
   /** Bỏ room khỏi RAM nếu không ai dùng (dữ liệu đã/đang ghi ra live.json). */
@@ -465,12 +471,20 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
   };
 
   /** Manifest mới: lớp phủ nào đã khớp annotation (hoặc đã vào Eagle trước lần ghi này) thì bỏ. */
-  const reconcileNotes = async (id, updatedAt) => {
+  const reconcileNotes = async (id, updatedAt, productionOnly) => {
     const room = await loadRoom(id);
     if (room.gone) return maybeUnload(room);
     const m = await getManifest(id);
-    if (reconcileStatuses(room, m, updatedAt)) save(room);
-    if (!Object.keys(room.notes).length) return maybeUnload(room);
+    const production = m?.options?.production === true;
+    // An options-only change carries no newer Eagle tags or annotations.
+    if (production && reconcileStatuses(room, m, productionOnly ? 0 : updatedAt)) save(room);
+    // Restore pending edits when production is re-enabled without reconnecting Sync View.
+    if (room.production !== production) {
+      room.production = production;
+      if (!production) for (const c of room.conns) c.editing = null;
+      broadcast(room, { type: "statuses", statuses: production ? room.statuses : {} });
+    }
+    if (productionOnly || !Object.keys(room.notes).length) return maybeUnload(room);
     let changed = false;
     for (const [item, n] of Object.entries(room.notes)) {
       const it = m?.items?.[item];
@@ -497,7 +511,7 @@ export const createLive = ({ root, getManifest, leaderGraceMs = LEADER_GRACE_MS 
     if (room?.gone && !info.deleted) room.gone = false;
     if (!info.deleted && info.updatedAt) {
       // Chạy sau tin báo manifest: client tải manifest mới rồi nhận lớp phủ đã dọn.
-      reconcileNotes(id, info.updatedAt).catch((e) => console.error(`live ${id}: đối chiếu với manifest lỗi`, e));
+      reconcileNotes(id, info.updatedAt, info.productionOnly).catch((e) => console.error(`live ${id}: đối chiếu với manifest lỗi`, e));
     }
     if (!room) return;
     broadcast(room, { type: "manifest", ...info });

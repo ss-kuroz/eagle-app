@@ -33,7 +33,7 @@ const cleanNote = (s) => String(s ?? "").normalize("NFC").replace(/\r\n?/g, "\n"
 const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, onState = () => {}, intervalMs = 3000 }) => {
   let watched = []; // share đang theo dõi
   let local = []; // mọi share của library đang mở (nhận ghi chú từ web)
-  let noteError = null; // lỗi ghi chú gần nhất (hiện trong trạng thái)
+  const noteErrors = new Map(); // shareId → lỗi web → Eagle, kể cả share không bật Live
   const published = new Map(); // shareId → chữ ký đã publish
   const pending = new Map(); // shareId → chữ ký thấy ở lượt trước (chờ ổn định)
   const status = new Map(); // shareId → { at, ok, msg, syncing }
@@ -42,7 +42,7 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
   let ticking = false;
   let cost = 0; // thời gian chụp snapshot + đọc ghi chú của lượt trước (ms)
 
-  const state = () => ({ watched: watched.map((s) => s.id), status: new Map(status), noteError });
+  const state = () => ({ watched: watched.map((s) => s.id), status: new Map(status), noteErrors: new Map(noteErrors) });
   const emit = () => onState(state());
 
   const libMatch = (s) => es.sameLibrary(s.source, eagle);
@@ -54,6 +54,8 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
     // Share vừa bật live sync (từ plugin khác / máy khác) → chạy lượt ngay, không chờ.
     if (running && watched.some((s) => !before.has(s.id))) schedule(0);
     const ids = new Set(watched.map((s) => s.id));
+    const localIds = new Set(local.map(s => s.id));
+    for (const id of noteErrors.keys()) if (!localIds.has(id)) noteErrors.delete(id);
     for (const m of [published, pending, status]) for (const k of [...m.keys()]) if (!ids.has(k)) m.delete(k);
     emit();
   };
@@ -63,11 +65,18 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
     const snap = await es.snapshotFolder(eagle, share.source.folderId, { subfolders: opts.subfolders });
     snap.title = es.titleFor(share, snap.source.folderName);
     const sig = es.signature(snap);
-    if (published.get(share.id) === sig) return;
+    if (published.get(share.id) === sig) {
+      if (status.get(share.id)?.ok === false || pending.has(share.id)) {
+        pending.delete(share.id);
+        status.delete(share.id);
+        emit();
+      }
+      return;
+    }
     // Lần đầu: đồng bộ ngay. Về sau: đợi chữ ký ổn định một lượt.
     if (published.has(share.id) && pending.get(share.id) !== sig) {
       pending.set(share.id, sig);
-      status.set(share.id, { ...(status.get(share.id) || {}), msg: "có thay đổi, chờ ổn định…" });
+      if (!status.get(share.id)?.error) status.set(share.id, { msg: "có thay đổi, chờ ổn định…" });
       emit();
       return;
     }
@@ -88,7 +97,8 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
    * thành tag "Đã làm"/"Tạm hoãn" (gỡ tag status kia; "chưa làm" = không tag nào).
    */
   const pullFromWeb = async (share, api) => {
-    const { notes = [], statuses = [] } = await api.eagleSync(share.id);
+    const { notes = [], statuses: pending = [] } = await api.eagleSync(share.id);
+    const statuses = share.options?.production === true ? pending : [];
     if (!notes.length && !statuses.length) return 0;
     const noteAcks = [];
     for (const n of notes) {
@@ -137,24 +147,26 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
     const t0 = Date.now();
     let publishMs = 0;
     try {
-      const errs = [];
+      let changed = false;
       for (const share of [...local]) {
         try {
           await pullFromWeb(share, api);
+          if (noteErrors.delete(share.id)) changed = true;
         } catch (err) {
-          errs.push(`${share.title || share.id}: ${err.message}`);
+          const message = err.message || String(err);
+          if (noteErrors.get(share.id) !== message) {
+            noteErrors.set(share.id, message);
+            changed = true;
+          }
         }
       }
-      if ((errs[0] || null) !== noteError) {
-        noteError = errs[0] || null;
-        emit();
-      }
+      if (changed) emit();
       for (const share of [...watched]) {
         const p0 = Date.now();
         try {
           await syncOne(share, api);
         } catch (err) {
-          status.set(share.id, { at: Date.now(), ok: false, syncing: false, msg: err.message });
+          status.set(share.id, { at: Date.now(), ok: false, syncing: false, msg: err.message, error: err.message || String(err) });
           emit();
         }
         if (status.get(share.id)?.at >= p0) publishMs += Date.now() - p0; // lượt có publish
@@ -196,11 +208,14 @@ const createLiveSync = ({ eagle, pub, es, getApi, getBins, tmpBase, withLock, on
       published.clear();
       pending.clear();
       status.clear();
+      noteErrors.clear();
     },
     /** Đánh dấu đã publish tay (tránh live-sync upload lại ngay). */
     markPublished: (id, sig) => {
       published.set(id, sig);
       pending.delete(id);
+      status.delete(id);
+      emit();
     },
     state,
   };

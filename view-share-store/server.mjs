@@ -130,9 +130,10 @@ Content-Length: 0
     if (parts[0] !== "internal" || parts[1] !== "live" || parts.length !== 3) return reject(404, "Not Found");
     if (!bearerOk(req, token)) return reject(401, "Unauthorized");
     const id = parts[2];
-    if (!SHARE_ID_RE.test(id) || !(await store.getManifest(id))) return reject(404, "Not Found");
+    const manifest = SHARE_ID_RE.test(id) && await store.getManifest(id);
+    if (!manifest) return reject(404, "Not Found");
     const conn = acceptWebSocket(req, socket, head);
-    if (conn) await live.join(id, conn);
+    if (conn) await live.join(id, conn, manifest.options?.production === true);
   } catch (err) {
     console.error("upgrade:", err);
     socket.destroy();
@@ -193,6 +194,11 @@ export const createHandler = ({ store, token, log = false, notify = () => {}, li
       const r = await store.putFile(id, p.slice(3).join("/"), req, len);
       return json(res, 200, { ok: true, ...r });
     }
+    if (p[2] === "production" && p.length === 3 && req.method === "PUT") {
+      const result = await store.setProduction(id, (await readJson(req))?.production);
+      notify(id, { updatedAt: result.updatedAt, productionOnly: true });
+      return json(res, 200, result);
+    }
     if (p[2] === "manifest" && p.length === 3 && req.method === "PUT") {
       const r = await store.putManifest(id, await readJson(req));
       notify(id, { updatedAt: r.updatedAt });
@@ -200,19 +206,23 @@ export const createHandler = ({ store, token, log = false, notify = () => {}, li
     }
     if (p[2] === "live" && p[3] === "import" && p.length === 4 && req.method === "POST") {
       if (!live) throw new HttpError(404, "realtime chưa bật");
-      if (!(await store.getManifest(id))) throw new HttpError(404, "chưa có share này");
+      const manifest = await store.getManifest(id);
+      if (!manifest) throw new HttpError(404, "chưa có share này");
+      if (manifest.options?.production !== true) throw new HttpError(403, "Folder chưa bật dùng cho sản xuất");
       return json(res, 200, { ok: true, imported: await live.importStatuses(id, (await readJson(req)).statuses) });
     }
     if (p[2] === "eagle-sync" && (p.length === 3 || p[3] === "ack")) {
       // Plugin Eagle hỏi một lần mỗi lượt: ghi chú + status sửa trên web chưa vào Eagle.
       if (!live) throw new HttpError(404, "realtime chưa bật");
-      if (!(await store.getManifest(id))) throw new HttpError(404, "chưa có share này");
+      const manifest = await store.getManifest(id);
+      if (!manifest) throw new HttpError(404, "chưa có share này");
+      const production = manifest.options?.production === true;
       if (p.length === 3 && req.method === "GET") {
-        return json(res, 200, { notes: await live.pendingNotes(id), statuses: await live.pendingStatuses(id) });
+        return json(res, 200, { notes: await live.pendingNotes(id), statuses: production ? await live.pendingStatuses(id) : [] });
       }
       if (p.length === 4 && req.method === "POST") {
         const body = await readJson(req);
-        return json(res, 200, { ok: true, notes: await live.ackNotes(id, body.notes), statuses: await live.ackStatuses(id, body.statuses) });
+        return json(res, 200, { ok: true, notes: await live.ackNotes(id, body.notes), statuses: production ? await live.ackStatuses(id, body.statuses) : 0 });
       }
     }
     if (p[2] === "notes" && (p.length === 3 || p[3] === "ack")) {

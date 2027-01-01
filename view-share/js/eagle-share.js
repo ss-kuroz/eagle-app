@@ -131,6 +131,7 @@ const shareFolder = async ({ eagle, pub, api, folderId, share, opts, bins, tmpBa
       originals: opts.originals,
       maxOriginalBytes: opts.maxOriginalBytes,
       liveSync: opts.liveSync,
+      production: opts.production,
       previews,
       images,
       password,

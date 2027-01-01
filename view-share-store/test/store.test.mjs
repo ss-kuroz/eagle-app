@@ -33,6 +33,28 @@ const manifest = (keys) => ({
   items: { A: { name: "a", ext: "png", thumb: keys[0], file: keys[1] ?? null } },
 });
 
+test("toggle production without reuploading or changing the rest of the share", async () => {
+  await withServer(async ({ call, store }) => {
+    const route = "/api/admin/shares/toggle01/production";
+    const toggle = production => call("PUT", route, { body: JSON.stringify({ production }) });
+    assert.equal((await toggle(true)).status, 404);
+    const body = { ...manifest([]), options: { liveSync: true }, password: "test-password" };
+    await store.putManifest("toggle01", body);
+    const original = await store.getManifest("toggle01");
+    assert.equal((await toggle("true")).status, 400);
+    assert.equal((await call("PUT", route, { token: "invalid" })).status, 401);
+    const result = await (await toggle(true)).json();
+    assert.ok(result.updatedAt > original.updatedAt);
+    assert.deepEqual(await store.getManifest("toggle01"), {
+      ...original, updatedAt: result.updatedAt, options: { liveSync: true, production: true },
+    });
+    await store.putManifest("toggle01", { ...manifest([]), options: { liveSync: true } });
+    assert.equal((await store.getManifest("toggle01")).options.production, true);
+    await toggle(false);
+    assert.equal((await store.getManifest("toggle01")).options.production, false);
+  });
+});
+
 test("parseRange", () => {
   assert.deepEqual(parseRange("bytes=0-9", 100), { start: 0, end: 9 });
   assert.deepEqual(parseRange("bytes=90-", 100), { start: 90, end: 99 });

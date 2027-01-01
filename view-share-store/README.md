@@ -14,6 +14,10 @@ qua Workers VPC service `eagle-view-share-store` (Cloudflare Tunnel → `127.0.0
   socket của viewer vào `/internal/live/<id>` qua VPC; mọi tin nhắn chạy trên kuro. Status,
   ghi chú sửa trên web và chủ sync lưu ở `shares/<id>/live.json` (xoá cùng share); lời xin làm chủ chỉ trong RAM.
   Ghi manifest hoặc ngừng share thì hub báo ngay cho viewer đang mở share đó.
+- `PUT /api/admin/shares/<id>/production` nhận `{ production: true | false }` để cập nhật
+  riêng chế độ sản xuất, giữ nguyên file, mật khẩu và các tùy chọn khác.
+- Chỉ share có `options.production === true` mới cho đổi trạng thái, nhập trạng thái
+  và đồng bộ tag. Tắt tùy chọn sẽ giữ lại dữ liệu cũ và tạm dừng hàng chờ trạng thái.
 - `POST /api/admin/shares/<id>/live/import` `{ statuses }`: nhập status (không ghi đè).
 - `GET /api/admin/shares/<id>/eagle-sync` → `{ notes, statuses }`: mọi thứ sửa trên web chưa vào
   Eagle (plugin hỏi mỗi lượt); `POST …/eagle-sync/ack` `{ notes: [...], statuses: [{ item, at, ok }] }`.
